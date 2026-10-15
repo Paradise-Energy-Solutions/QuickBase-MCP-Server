@@ -576,18 +576,52 @@ describe('QuickBaseClient', () => {
     });
 
     describe('getRelationships', () => {
-      it('should fetch relationships for a table', async () => {
+      it('should fetch relationships from the plural path and unwrap the envelope', async () => {
         const mockRelationships = [
           { parentTableId: 'bux123', childTableId: 'bux124' }
         ];
-        mockAxiosInstance.get.mockResolvedValue({ data: mockRelationships });
+        mockAxiosInstance.get.mockResolvedValue({
+          data: {
+            metadata: { numRelationships: 1, skip: 0, totalRelationships: 1 },
+            relationships: mockRelationships
+          }
+        });
 
         const result = await client.getRelationships('bux124');
 
+        // The list operation is plural; the singular path returns HTTP 404.
         expect(mockAxiosInstance.get).toHaveBeenCalledWith(
-          '/tables/bux124/relationship'
+          '/tables/bux124/relationships',
+          { params: { skip: 0 } }
         );
         expect(result).toEqual(mockRelationships);
+      });
+
+      it('should follow the skip pagination until all relationships are read', async () => {
+        mockAxiosInstance.get
+          .mockResolvedValueOnce({
+            data: {
+              metadata: { numRelationships: 1, skip: 0, totalRelationships: 2 },
+              relationships: [{ parentTableId: 'bux123', childTableId: 'bux124' }]
+            }
+          })
+          .mockResolvedValueOnce({
+            data: {
+              metadata: { numRelationships: 1, skip: 1, totalRelationships: 2 },
+              relationships: [{ parentTableId: 'bux125', childTableId: 'bux124' }]
+            }
+          });
+
+        const result = await client.getRelationships('bux124');
+
+        expect(mockAxiosInstance.get).toHaveBeenCalledTimes(2);
+        expect(mockAxiosInstance.get).toHaveBeenNthCalledWith(
+          2,
+          '/tables/bux124/relationships',
+          { params: { skip: 1 } }
+        );
+        expect(result).toHaveLength(2);
+        expect(result[1].parentTableId).toBe('bux125');
       });
     });
   });

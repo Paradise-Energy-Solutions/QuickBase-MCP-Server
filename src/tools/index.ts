@@ -661,11 +661,11 @@ const rawTools: Tool[] = [
 
   {
     name: 'quickbase_get_relationships',
-    description: 'Get relationships for a table',
+    description: 'Get the relationships in which the given table is the CHILD, i.e. the parent tables it points at via its foreign key fields. This does NOT return relationships where the given table is the parent, so it cannot be used to find which tables reference it — to do that, call this tool on each candidate child table instead.',
     inputSchema: {
       type: 'object',
       properties: {
-        tableId: { type: 'string', description: 'Table ID' }
+        tableId: { type: 'string', description: 'Table ID of the CHILD table whose relationships should be listed' }
       },
       required: ['tableId']
     }
@@ -764,11 +764,11 @@ const rawTools: Tool[] = [
 
   {
     name: 'quickbase_get_relationship_details',
-    description: 'Get detailed information about table relationships including lookup fields',
+    description: 'Get detailed information about table relationships including lookup fields. Like quickbase_get_relationships, this only covers relationships in which the given table is the CHILD; relationships where it is the parent are not returned.',
     inputSchema: {
       type: 'object',
       properties: {
-        tableId: { type: 'string', description: 'Table ID to analyze relationships for' },
+        tableId: { type: 'string', description: 'Table ID of the CHILD table whose relationships should be analyzed' },
         includeFields: { type: 'boolean', default: true, description: 'Include related field details' }
       },
       required: ['tableId']

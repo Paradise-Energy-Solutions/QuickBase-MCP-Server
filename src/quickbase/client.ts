@@ -335,9 +335,38 @@ export class QuickBaseClient {
     });
   }
 
+  /**
+   * List the relationships in which `tableId` is the CHILD table.
+   *
+   * The QuickBase endpoint is child-scoped: it returns the relationships that
+   * hang off this table's foreign keys — the tables this one points AT. It does
+   * NOT return relationships where this table is the parent, so it cannot
+   * answer "which tables reference this one?".
+   *
+   * Note the path is plural (`/relationships`) for this list operation, while
+   * create/update/delete use the singular `/relationship`. Results are paged
+   * via `skip`; this walks every page so callers receive the complete set.
+   */
   async getRelationships(tableId: string): Promise<any[]> {
-    const response = await this.axios.get(`/tables/${tableId}/relationship`);
-    return response.data;
+    const relationships: any[] = [];
+    let skip = 0;
+
+    for (;;) {
+      const response = await this.axios.get(`/tables/${tableId}/relationships`, {
+        params: { skip }
+      });
+
+      const page = response.data?.relationships ?? [];
+      relationships.push(...page);
+
+      const total = response.data?.metadata?.totalRelationships;
+      if (page.length === 0 || typeof total !== 'number' || relationships.length >= total) {
+        break;
+      }
+      skip = relationships.length;
+    }
+
+    return relationships;
   }
 
   // ========== ENHANCED RELATIONSHIP METHODS ==========
@@ -496,7 +525,8 @@ export class QuickBaseClient {
         const relationshipDetail: any = {
           parentTableId: relationship.parentTableId,
           childTableId: relationship.childTableId,
-          foreignKeyFieldId: relationship.foreignKeyFieldId,
+          // The API returns the foreign key as an object, not a bare id.
+          foreignKeyFieldId: relationship.foreignKeyField?.id,
           type: 'one-to-many' // QuickBase primarily supports one-to-many
         };
 
