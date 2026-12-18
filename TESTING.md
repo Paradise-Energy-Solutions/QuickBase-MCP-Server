@@ -92,6 +92,7 @@ npx jest --testNamePattern="should create"
 - `relay-validation`, `relay-secret`, `relay-config`: request/path/header validation, Host/Origin/Fetch Metadata checks, the per-user secret and settings
 - `relay-lock`, `client-impersonation-lock`: the exclusive impersonation lock and how `QuickBaseClient` holds it
 - `relay-control`, `relay-hardening`, `relay-probe`, `relay.test.ts`: the relay server and the daemon's authenticated control API
+- `secret-redaction`: masking of secrets in relay answers (YAML export, designer tree, step config, activity, error text) with made-up credentials, and that every pipeline method of `QuickBaseClient` returns masked data
 - `relay-bookmarklet`: runs the **real bookmarklet source** in a `vm` sandbox against a real in-process daemon, including a daemon restart on the same port
 - `relay-daemon-runtime`, `relay-daemon-cli`, `relay-remote`, `relay-launcher`: the daemon process, its commands, the MCP-side client and the launcher
 
