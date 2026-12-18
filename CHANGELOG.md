@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New commands `npm run relay:start`, `relay:stop` and `relay:status`; new settings `QB_RELAY_IDLE_MINUTES`, `QB_RELAY_STATE_DIR`, `QB_RELAY_LOCK_TTL_SECONDS`, `QB_RELAY_LOCK_WAIT_SECONDS` and `QB_RELAY_REPLACE_LEGACY` (see `env.example` and the README).
 
 ### Security
+- Pipeline tool output no longer contains the credentials stored in pipelines. Every relay answer (data and error text) is masked before any Pipeline tool sees it: secret-named headers, properties and query parameters, `Bearer`/`Basic` credentials, passwords in URLs and well-known token shapes become `<redacted>`, keeping names, hosts, paths and IDs readable.
 - Relay requests are validated before they can be queued: the path must start with `/api/` and contain no `//`, `..`, `@`, backslash, scheme or non-ASCII characters, so the bookmarklet's CSRF token cannot be steered to another host.
 - Every relay endpoint now checks the `Host` header (DNS rebinding); `/relay/hello` and `/relay/pending` also require the QuickBase origin and a CORS-mode fetch (previously only `/relay/result` did).
 - The daemon's control API requires a per-user secret (owner-only file, constant-time compare) and refuses any request carrying an `Origin` or `Sec-Fetch-*` header. The daemon is started with only relay settings in its environment, never `QB_USER_TOKEN`.
