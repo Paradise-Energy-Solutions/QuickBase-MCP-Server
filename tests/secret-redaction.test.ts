@@ -16,6 +16,8 @@ import {
 } from '../src/utils/secretRedaction';
 import { QuickBaseClient } from '../src/quickbase/client';
 import type { RelayResult, RelayTransport } from '../src/relay/types';
+import { RelayError } from '../src/relay/errors';
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 
 jest.mock('axios');
 const mockedAxios = axios as jest.Mocked<typeof axios>;
@@ -37,13 +39,14 @@ describe('isSecretName', () => {
     'X-API-Key', 'x-api-key', 'api_key', 'apiKey', 'Authorization', 'Proxy-Authorization',
     'access_token', 'refreshToken', 'client_secret', 'password', 'passwd', 'X-Hub-Signature',
     'X-Webhook-Secret', 'Cookie', 'credentials', 'secretKey', 'privateKey', 'sig', 'sessionid',
-    'Ocp-Apim-Subscription-Key', 'x-functions-key', 'oauth', 'auth',
+    'Ocp-Apim-Subscription-Key', 'x-functions-key', 'oauth', 'auth', 'key', 'pass', 'pw', 'pin',
+    'otp', 'session', 'sid', 'jwt', 'creds', 'passcode',
   ])('treats %s as a secret', (name) => {
     expect(isSecretName(name)).toBe(true);
   });
 
   it.each([
-    'key', 'name', 'value', 'author', 'authorId', 'tableId', 'fieldId', 'keyFieldId', 'primaryKey',
+    'name', 'value', 'author', 'design', 'passage', 'compass', 'bypass', 'authorId', 'tableId', 'fieldId', 'keyFieldId', 'primaryKey',
     'stepKey', 'Content-Type', 'url', 'token_type', 'auth_url', 'tokenExpiresIn', 'password_field',
     'apiKeyId', 'description', 'header',
   ])('leaves %s alone in a property name', (name) => {
@@ -230,7 +233,7 @@ describe('redactSecrets', () => {
         },
       ],
     };
-    const out = redactSecrets(tree);
+    const out = redactSecrets(tree) as typeof tree;
     expect(out.id).toBe(4784743953580032);
     expect(out.steps[0].tableId).toBe('bq1234abc');
     expect(out.steps[0].fieldId).toBe(6);
@@ -273,6 +276,132 @@ describe('redactSecrets', () => {
   });
 });
 
+// ─── Harder shapes ──────────────────────────────────────────────────────────
+
+describe('harder shapes', () => {
+  it.each([
+    [`headers: {"X-API-Key": "${FAKE_KEY}"}`, `headers: {"X-API-Key": "${REDACTED}"}`],
+    [`{"headers":{"X-API-Key":"${FAKE_KEY}"}}`, `{"headers":{"X-API-Key":"${REDACTED}"}}`],
+    [`headers: {X-API-Key: ${FAKE_KEY}}`, `headers: {X-API-Key: ${REDACTED}}`],
+    [`Error: token=${FAKE_TOKEN}`, `Error: token=${REDACTED}`],
+  ])('masks an assignment that directly follows another: %s', (input, expected) => {
+    expect(redactSecretsInText(input)).toBe(expected);
+  });
+
+  it('masks a quoted value up to its real closing quote, past escaped quotes', () => {
+    expect(redactSecretsInText(`{"password":"ab\\"${FAKE_PASSWORD}"}`)).toBe(`{"password":"${REDACTED}"}`);
+  });
+
+  it('masks a bare key unless it holds a header name', () => {
+    expect(redactSecrets({ key: FAKE_KEY })).toEqual({ key: REDACTED });
+    expect(redactSecretsInText(`key: ${FAKE_KEY}`)).toBe(`key: ${REDACTED}`);
+    expect(redactSecretsInText(`{"key":"${FAKE_KEY}"}`)).toBe(`{"key":"${REDACTED}"}`);
+    expect(redactSecretsInText('key: Content-Type')).toBe('key: Content-Type');
+  });
+
+  it('masks every scalar under a secret-named list or object, keeping descriptors', () => {
+    expect(redactSecrets({ api_keys: [FAKE_KEY, FAKE_TOKEN] })).toEqual({ api_keys: [REDACTED, REDACTED] });
+    expect(redactSecrets({ password: { plain: FAKE_PASSWORD, type: 'static' } }))
+      .toEqual({ password: { plain: REDACTED, type: 'static' } });
+    expect(redactSecrets({ headers: { 'X-API-Key': { value: FAKE_KEY } } }))
+      .toEqual({ headers: { 'X-API-Key': { value: REDACTED } } });
+  });
+
+  it('masks list items and children under a secret YAML key, and continuation lines', () => {
+    const yaml = [
+      'api_keys:', `  - ${FAKE_KEY}`, `  - ${FAKE_TOKEN}`,
+      'client_secret:', `  value: ${FAKE_PASSWORD}`, '  type: static',
+      `token: ${FAKE_TOKEN}`, `  ${FAKE_KEY}`,
+      'next: kept',
+    ].join('\n');
+    expect(redactSecretsInText(yaml)).toBe([
+      'api_keys:', `  - ${REDACTED}`, `  - ${REDACTED}`,
+      'client_secret:', `  value: ${REDACTED}`, '  type: static',
+      `token: ${REDACTED}`, `  ${REDACTED}`,
+      'next: kept',
+    ].join('\n'));
+  });
+
+  it('masks a pretty-printed JSON array under a secret name', () => {
+    const json = JSON.stringify({ apiKeys: [FAKE_KEY], other: 1 }, null, 2);
+    expect(JSON.parse(redactSecretsInText(json))).toEqual({ apiKeys: [REDACTED], other: 1 });
+  });
+
+  it('finds the value of a YAML header pair past nested lines, and masks a block value', () => {
+    const yaml = [
+      '- key: X-API-Key',
+      '  meta:',
+      '    source: vault',
+      '  value: |',
+      `    ${FAKE_KEY}`,
+      '- key: Accept',
+      '  value: text/plain',
+    ].join('\n');
+    expect(redactSecretsInText(yaml)).toBe([
+      '- key: X-API-Key', '  meta:', '    source: vault', '  value: |', `    ${REDACTED}`,
+      '- key: Accept', '  value: text/plain',
+    ].join('\n'));
+  });
+
+  it('recognises header pairs under other names and in any case', () => {
+    expect(redactSecrets({ label: 'X-API-Key', value: FAKE_KEY })).toEqual({ label: 'X-API-Key', value: REDACTED });
+    expect(redactSecrets({ headerKey: 'Authorization', headerValue: FAKE_TOKEN }))
+      .toEqual({ headerKey: 'Authorization', headerValue: REDACTED });
+    expect(redactSecrets({ Name: 'X-API-Key', Value: FAKE_KEY })).toEqual({ Name: 'X-API-Key', Value: REDACTED });
+    expect(redactSecretsInText(`[{"label":"X-API-Key","value":"${FAKE_KEY}"}]`))
+      .toBe(`[{"label":"X-API-Key","value":"${REDACTED}"}]`);
+    expect(redactSecrets(['X-API-Key', FAKE_KEY])).toEqual(['X-API-Key', REDACTED]);
+    expect(redactSecretsInText(`headers: [['X-API-Key', '${FAKE_KEY}'], ['Accept', 'x']]`))
+      .toBe(`headers: [['X-API-Key', '${REDACTED}'], ['Accept', 'x']]`);
+  });
+
+  it('treats names under headers as header names in lists and in YAML blocks', () => {
+    expect(redactSecrets({ headers: [{ Key: FAKE_KEY, Accept: 'x' }] })).toEqual({ headers: [{ Key: REDACTED, Accept: 'x' }] });
+    expect(redactSecretsInText(`headers:\n  Key: ${FAKE_KEY}\n  Accept: x\nkey_field_id: 3`))
+      .toBe(`headers:\n  Key: ${REDACTED}\n  Accept: x\nkey_field_id: 3`);
+  });
+
+  it('masks a literal inside template braces but not a reference', () => {
+    expect(redactSecretsInText(`api_key: "{{ '${FAKE_KEY}' }}"`)).toBe(`api_key: "${REDACTED}"`);
+    expect(redactSecretsInText('api_key: "{{ a.api_key | trim }}"')).toBe('api_key: "{{ a.api_key | trim }}"');
+  });
+
+  it('masks URL credentials in their other forms', () => {
+    expect(redactSecretsInText(`https://${FAKE_TOKEN}@git.example.test/repo`)).toBe(`https://${REDACTED}@git.example.test/repo`);
+    expect(redactSecretsInText('ssh://git@git.example.test/repo')).toBe('ssh://git@git.example.test/repo');
+    expect(redactSecretsInText(`https://svc:p@${FAKE_PASSWORD}@h.example.test/`)).toBe(`https://svc:${REDACTED}@h.example.test/`);
+    expect(redactSecretsInText(`https://app.example.test/cb#access_token=${FAKE_TOKEN}&state=1`))
+      .toBe(`https://app.example.test/cb#access_token=${REDACTED}&state=1`);
+    expect(redactSecretsInText(`https://x.example.test/?api%5Fkey=${FAKE_KEY}`)).toBe(`https://x.example.test/?api%5Fkey=${REDACTED}`);
+  });
+
+  it('masks webhook URLs whose path is the credential, keeping the host', () => {
+    expect(redactSecretsInText('https://hooks.zapier.com/hooks/catch/123/abcFAKE9/'))
+      .toBe(`https://hooks.zapier.com/hooks/catch/123/${REDACTED}/`);
+    expect(redactSecretsInText('https://maker.ifttt.com/trigger/evt/with/key/FAKEkey123'))
+      .toBe(`https://maker.ifttt.com/trigger/evt/with/key/${REDACTED}`);
+    expect(redactSecretsInText('https://eofake123abc.m.pipedream.net/path')).toBe(`https://${REDACTED}.m.pipedream.net/path`);
+  });
+
+  it('masks more credential shapes, a short Basic credential and a key with no END marker', () => {
+    expect(redactSecretsInText(`k AIza${'F'.repeat(35)} x`)).toBe(`k ${REDACTED} x`);
+    expect(redactSecretsInText(`k sk-ant-${'f'.repeat(24)} x`)).toBe(`k ${REDACTED} x`);
+    expect(redactSecretsInText('Basic dTpwMTIz')).toBe(`Basic ${REDACTED}`);
+    expect(redactSecretsInText('BASIC AUTHENTICATION REQUIRED')).toBe('BASIC AUTHENTICATION REQUIRED');
+    expect(redactSecretsInText('-----BEGIN RSA PRIVATE KEY-----\nFAKE\nFAKE'))
+      .toBe(`-----BEGIN RSA PRIVATE KEY-----${REDACTED}`);
+  });
+
+  it('stays fast and bounded on crafted input', () => {
+    const started = Date.now();
+    redactSecretsInText('a.'.repeat(50_000));
+    redactSecretsInText(`{key: ${' '.repeat(50_000)}x}`);
+    const chained = redactSecretsInText(`${'a:'.repeat(5_000)}${FAKE_KEY}`);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(chained).not.toContain(FAKE_KEY);
+  });
+});
+
 // ─── The relay seam ─────────────────────────────────────────────────────────
 
 function fakeTransport(answer: RelayResult | Error): jest.Mocked<RelayTransport> {
@@ -299,13 +428,36 @@ describe('RedactingRelayTransport', () => {
 
   it('does not add an error field the relay did not send', async () => {
     const relay = new RedactingRelayTransport(fakeTransport({ status: 200, data: 'ok' }));
-    expect(await relay.request('/api/x', 'GET')).toEqual({ status: 200, data: 'ok' });
-    expect('error' in (await relay.request('/api/x', 'GET'))).toBe(false);
+    const result = await relay.request('/api/x', 'GET');
+    expect(result).toEqual({ status: 200, data: 'ok' });
+    expect('error' in result).toBe(false);
   });
 
   it('masks the message of an error the transport throws', async () => {
     const relay = new RedactingRelayTransport(fakeTransport(new Error(`failed ?token=${FAKE_TOKEN}`)));
     await expect(relay.request('/api/x', 'GET')).rejects.toThrow(`failed ?token=${REDACTED}`);
+  });
+
+  it('masks the stack and detail of a thrown relay error and keeps its class', async () => {
+    const original = new RelayError('timeout', ErrorCode.InternalError, `slow ?token=${FAKE_TOKEN}`);
+    const relay = new RedactingRelayTransport(fakeTransport(original));
+    const err = (await relay.request('/api/x', 'GET').catch((e: unknown) => e)) as RelayError;
+    expect(err).toBe(original);
+    expect(err.kind).toBe('timeout');
+    expect(leaksNothing([err.message, err.stack, err.detail])).toBe(true);
+  });
+
+  it('masks a thrown non-Error value, a non-string error field and lock errors', async () => {
+    const throwsObject = { request: jest.fn().mockRejectedValue({ password: FAKE_PASSWORD }), isActive: true, currentUser: null };
+    await expect(new RedactingRelayTransport(throwsObject).request('/api/x', 'GET')).rejects.toEqual({ password: REDACTED });
+
+    const objectError = fakeTransport({ status: 500, data: null, error: { token: FAKE_TOKEN } as unknown as string });
+    expect(await new RedactingRelayTransport(objectError).request('/api/x', 'GET'))
+      .toEqual({ status: 500, data: null, error: { token: REDACTED } });
+
+    const lockFails = fakeTransport({ status: 200, data: null });
+    lockFails.acquireExclusive = jest.fn().mockRejectedValue(new Error(`busy Bearer ${FAKE_TOKEN}`));
+    await expect(new RedactingRelayTransport(lockFails).acquireExclusive()).rejects.toThrow(`busy Bearer ${REDACTED}`);
   });
 
   it('delegates state and the impersonation lock', async () => {
@@ -357,14 +509,14 @@ describe('QuickBaseClient pipeline methods return masked relay data', () => {
     steps: [{ headers: [{ key: 'X-API-Key', value: FAKE_KEY }] }],
   };
 
-  it('getPipelineYaml', async () => {
+  it('masks secrets in getPipelineYaml output', async () => {
     const client = makeClient(() => ({ status: 200, data: yaml }));
     const out = await client.getPipelineYaml('4784743953580032');
     expect(out).toContain(`X-API-Key: ${REDACTED}`);
     expect(leaksNothing(out)).toBe(true);
   });
 
-  it('getPipelineDetail and getPipelineTriggerSummary', async () => {
+  it('masks secrets in getPipelineDetail and getPipelineTriggerSummary output', async () => {
     const client = makeClient(() => ({ status: 200, data: tree }));
     const detail = await client.getPipelineDetail('1');
     expect(detail._trigger).toEqual({ tableId: 'bq1234abc', webhookSecret: REDACTED });
@@ -372,13 +524,13 @@ describe('QuickBaseClient pipeline methods return masked relay data', () => {
     expect(leaksNothing(await client.getPipelineTriggerSummary('1'))).toBe(true);
   });
 
-  it('getPipelineStepConfig and batchGetPipelineSteps', async () => {
+  it('masks secrets in getPipelineStepConfig and batchGetPipelineSteps output', async () => {
     const client = makeClient(() => ({ status: 200, data: { config: { api_key: FAKE_KEY } } }));
     expect(leaksNothing(await client.getPipelineStepConfig('1', 'b'))).toBe(true);
     expect(leaksNothing(await client.batchGetPipelineSteps([{ pipelineId: '1', stepId: 'b' }]))).toBe(true);
   });
 
-  it('getPipelineActivity and listPipelines', async () => {
+  it('masks secrets in getPipelineActivity and listPipelines output', async () => {
     const client = makeClient(() => ({
       status: 200,
       data: { items: [{ request: `GET https://x.example.test/?token=${FAKE_TOKEN}` }], pipelines: [] },
@@ -387,7 +539,7 @@ describe('QuickBaseClient pipeline methods return masked relay data', () => {
     expect(leaksNothing(await client.listPipelines())).toBe(true);
   });
 
-  it('error messages built from a relay answer', async () => {
+  it('masks secrets in error messages built from a relay answer', async () => {
     const client = makeClient(() => ({ status: 400, data: { echo: { password: FAKE_PASSWORD } } }));
     const err = await client.getPipelineDetail('1').catch((e: Error) => e);
     expect(err).toBeInstanceOf(Error);
