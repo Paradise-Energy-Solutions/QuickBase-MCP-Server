@@ -402,6 +402,53 @@ describe('harder shapes', () => {
   });
 });
 
+// ─── Line terminators inside values ─────────────────────────────────────────
+
+describe('line terminators inside a value', () => {
+  const HEAD = 'FAKEhead0123';
+  const TAIL = 'FAKEtail4567';
+  // Indented so that, where the terminator is a real line break (CRLF), the tail is a continuation line under the key.
+  const PAD = '        ';
+  const terminators: Array<[string, string]> = [
+    ['CR', '\r'], ['CRLF', '\r\n'], ['U+2028', '\u2028'], ['U+2029', '\u2029'], ['U+0085', '\u0085'],
+  ];
+
+  it.each(terminators)('masks a secret block holding %s without throwing', (_label, t) => {
+    const yaml = `password: |\n  ${HEAD}${t}${PAD}${TAIL}\n  more\nnext: kept`;
+    const out = redactSecretsInText(yaml);
+    expect(out).not.toContain(HEAD);
+    expect(out).not.toContain(TAIL);
+    expect(out).toContain('next: kept');
+  });
+
+  it.each(terminators)('masks a secret field whose value holds %s', (_label, t) => {
+    const out = redactSecretsInText(`token: ${HEAD}${t}${PAD}${TAIL}\nnext: kept`);
+    expect(out).not.toContain(HEAD);
+    expect(out).not.toContain(TAIL);
+    expect(out).toContain('next: kept');
+  });
+
+  it.each(terminators)('returns a pipeline YAML holding %s in a secret block, masked', async (_label, t) => {
+    mockedAxios.create.mockReturnValue({
+      get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn(),
+      interceptors: { request: { use: jest.fn() }, response: { use: jest.fn() } },
+      defaults: { headers: { post: {}, put: {}, patch: {} } },
+    } as any);
+    const client = new QuickBaseClient({
+      realm: 'realm.example.test', userToken: 'not-used', appId: 'app', timeout: 1000, maxRetries: 0,
+    });
+    const yaml = `- WEBHOOKS make_request -> b:\n    client_secret: |\n      ${HEAD}${t}${PAD}${TAIL}`;
+    client.setRelayClient({
+      request: jest.fn().mockResolvedValue({ status: 200, data: yaml }),
+      isActive: true,
+      currentUser: 'realm.example.test',
+    });
+    const out = await client.getPipelineYaml('1');
+    expect(out).not.toContain(HEAD);
+    expect(out).not.toContain(TAIL);
+  });
+});
+
 // ─── The relay seam ─────────────────────────────────────────────────────────
 
 function fakeTransport(answer: RelayResult | Error): jest.Mocked<RelayTransport> {

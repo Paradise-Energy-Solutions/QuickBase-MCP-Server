@@ -158,7 +158,7 @@ const INLINE_PROP = new RegExp(
   'g'
 );
 /** One `name: value` line of YAML, pretty-printed JSON or an HTTP header block (without its `\r`). */
-const LINE_ASSIGNMENT = /^(?<indent>[ \t]*)(?<dash>-[ \t]+)?(?<q>\\?["']?)(?<name>[A-Za-z0-9_.\-]+)\k<q>(?<sep>[ \t]*:[ \t]*)(?<value>.*)$/;
+const LINE_ASSIGNMENT = /^(?<indent>[ \t]*)(?<dash>-[ \t]+)?(?<q>\\?["']?)(?<name>[A-Za-z0-9_.\-]+)\k<q>(?<sep>[ \t]*:[ \t]*)(?<value>[\s\S]*)$/;
 /** A query or fragment parameter: `?api_key=...`, `&token=...`, `#access_token=...`. */
 const QUERY_PARAM = /(?<sep>[?&;#])(?<name>[\w.\-[\]%]+)=(?<value>[^&#\s"'<>\\]+)/g;
 /** The userinfo of a URL, `scheme://user:password@host`; the lookbehind starts it only at a scheme's first letter. */
@@ -215,7 +215,7 @@ function unquote(quoted: string): string {
 
 function stripScalar(raw: string): { quote: string; inner: string; comma: string } {
   const value = raw.trim();
-  const quoted = /^(\\?["'])(.*)\1(,?)$/.exec(value);
+  const quoted = /^(\\?["'])([\s\S]*)\1(,?)$/.exec(value);
   if (quoted) return { quote: quoted[1], inner: quoted[2], comma: quoted[3] };
   const comma = value.endsWith(',') ? ',' : '';
   return { quote: '', inner: comma ? value.slice(0, -1) : value, comma };
@@ -255,8 +255,9 @@ function maskNestedLine(line: string): string {
   if (parsed.kind === 'field') {
     return isDescriptorName(parsed.name) ? line : rebuildLine(parsed.groups, maskScalar(parsed.value));
   }
-  const m = /^([ \t]*(?:-[ \t]+)?)(.*)$/.exec(line)!;
-  return `${m[1]}${maskScalar(m[2])}`;
+  // [\s\S]: a line may still hold a lone \r, U+2028 or U+2029, which `.` would not match.
+  const m = /^([ \t]*(?:-[ \t]+)?)([\s\S]*)$/.exec(line);
+  return m ? `${m[1]}${maskScalar(m[2])}` : REDACTED;
 }
 
 /**
@@ -412,9 +413,21 @@ function redactInlineAssignments(text: string, depth = 0): string {
  * under it); then one-line header pairs and assignments (which need the name
  * next to the value); then URL parts and shapes, which need no name and also
  * catch what the name-based passes cannot.
+ *
+ * Fails closed: if any pass throws on unexpected input, the whole text is
+ * returned as `<redacted>`, never unmasked and never as an error that would
+ * fail the pipeline tool call.
  */
 export function redactSecretsInText(text: string): string {
   if (!text || PLAIN_WORD.test(text)) return text;
+  try {
+    return applyTextPasses(text);
+  } catch {
+    return REDACTED;
+  }
+}
+
+function applyTextPasses(text: string): string {
   let out = redactLines(text);
   out = out.replace(INLINE_OBJECT, redactInlinePair);
   out = out.replace(INLINE_TUPLE, (whole: string, ...args: unknown[]) => {
