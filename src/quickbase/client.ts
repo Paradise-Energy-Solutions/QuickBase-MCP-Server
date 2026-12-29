@@ -4,6 +4,7 @@ import { QuickBaseConfig, QuickBaseField, QuickBaseTable, QuickBaseRecord, Query
 import type { RelayTransport } from '../relay/types.js';
 import { envFlag } from '../utils/env.js';
 import { formatErrorForLog } from '../utils/errors.js';
+import { withSecretRedaction } from '../utils/secretRedaction.js';
 
 export class QuickBaseClient {
   private axios: AxiosInstance;
@@ -1023,9 +1024,13 @@ export class QuickBaseClient {
 
   // ========== RELAY CLIENT ==========
 
-  /** Inject the relay client after construction (avoids circular dependency). */
+  /**
+   * Inject the relay client after construction (avoids circular dependency).
+   * It is wrapped so every relay answer has its secrets masked before any
+   * pipeline method sees it: this is the only way relay data enters the client.
+   */
   setRelayClient(relay: RelayTransport): void {
-    this.relayClient = relay;
+    this.relayClient = withSecretRedaction(relay);
   }
 
   private requireRelay(): RelayTransport {
