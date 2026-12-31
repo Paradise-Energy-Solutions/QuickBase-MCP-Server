@@ -18,7 +18,6 @@ import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import type http from 'node:http';
 import { RelayError } from './errors.js';
 import { readBody, sendJson } from './httpUtil.js';
-import { isNoActiveImpersonation } from './impersonation.js';
 import { EXPIRY_OWNER, ImpersonationLock } from './lock.js';
 import type { LockHolder } from './lock.js';
 import { secretsMatch } from './secret.js';
@@ -407,7 +406,11 @@ export class Control {
       );
       if (!admission.admitted) throw new Error('the lock was not available for the cleanup');
       const result = await admission.value;
-      if ((result.status === 0 || result.status >= 400) && !isNoActiveImpersonation(result)) {
+      // QuickBase answers 400 "No active impersonation in progress" when there is nothing to end.
+      // The hold has been idle for the whole TTL, so that is the end of it.
+      const message = (result.data as { message?: unknown } | null | undefined)?.message;
+      const nothingActive = result.status === 400 && /no active impersonation/i.test(String(message));
+      if ((result.status === 0 || result.status >= 400) && !nothingActive) {
         throw new Error(`the end request was answered with status ${result.status}`);
       }
     } catch (err) {
