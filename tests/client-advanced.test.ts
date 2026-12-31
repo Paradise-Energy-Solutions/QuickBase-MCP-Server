@@ -149,6 +149,77 @@ describe('QuickBaseClient - Advanced Methods', () => {
           { parentFieldId: 4, childFieldLabel: 'A' }
         ])).rejects.toThrow(/foreign key field id 10.*lookup field id\(s\) 11.*rename refused/);
       });
+
+      it('should name every new lookup id when the first of two renames fails', async () => {
+        route([fkField(10), lookupField(11, 10, 4), lookupField(12, 10, 5)]);
+        mockAxiosInstance.post.mockImplementation(async (url: string) => {
+          if (url === '/tables/bux124/relationship') return { data: relationshipResponse };
+          throw new Error('rename refused');
+        });
+
+        await expect(client.createAdvancedRelationship('bux123', 'bux124', 'Ref', [
+          { parentFieldId: 4, childFieldLabel: 'A' },
+          { parentFieldId: 5, childFieldLabel: 'B' }
+        ])).rejects.toThrow(/lookup field id\(s\) 11, 12.*rename refused/);
+        expect(postedUrls().filter((u: string) => u.startsWith('/fields/'))).toEqual(['/fields/11']);
+      });
+
+      it('should name the lookups that were found when another lookup is missing', async () => {
+        route([fkField(10), lookupField(12, 10, 5)]);
+
+        await expect(client.createAdvancedRelationship('bux123', 'bux124', 'Ref', [
+          { parentFieldId: 4, childFieldLabel: 'A' },
+          { parentFieldId: 5, childFieldLabel: 'B' }
+        ])).rejects.toThrow(/foreign key field id 10.*lookup field id\(s\) 11, 12.*parent field 4 appeared/);
+        expect(postedUrls().filter((u: string) => u.startsWith('/fields/'))).toEqual([]);
+      });
+
+      it('should name the lookups from the relationship response when the child fields cannot be read', async () => {
+        route([]);
+        mockAxiosInstance.get.mockImplementation(async (_url: string, cfg: any) => {
+          if (cfg.params.tableId === 'bux123') return { data: [{ id: 3 }, { id: 4 }] };
+          throw new Error('read refused');
+        });
+
+        await expect(client.createAdvancedRelationship('bux123', 'bux124', 'Ref', [
+          { parentFieldId: 4, childFieldLabel: 'A' }
+        ])).rejects.toThrow(/foreign key field id 10.*lookup field id\(s\) 11.*read refused/);
+      });
+
+      it.each([
+        ['empty', ''],
+        ['whitespace-only', '   ']
+      ])('should reject a %s childFieldLabel before any write', async (_name, label) => {
+        route([]);
+
+        await expect(client.createAdvancedRelationship('bux123', 'bux124', 'Ref', [
+          { parentFieldId: 4, childFieldLabel: label }
+        ])).rejects.toThrow(/non-empty childFieldLabel/);
+        expect(mockAxiosInstance.post).not.toHaveBeenCalled();
+      });
+
+      it('should reject two equal childFieldLabels (compared trimmed) before any write', async () => {
+        route([]);
+
+        await expect(client.createAdvancedRelationship('bux123', 'bux124', 'Ref', [
+          { parentFieldId: 4, childFieldLabel: 'Name' },
+          { parentFieldId: 5, childFieldLabel: ' Name ' }
+        ])).rejects.toThrow(/Duplicate childFieldLabel "Name"/);
+        expect(mockAxiosInstance.post).not.toHaveBeenCalled();
+      });
+
+      it('should rename the lookup that goes through its own foreign key, not one through another', async () => {
+        // A lookup of the same parent field through a different foreign key (99) is listed first.
+        route([lookupField(20, 99, 4), fkField(10), lookupField(11, 10, 4)]);
+
+        const result = await client.createAdvancedRelationship(
+          'bux123', 'bux124', 'Ref', [{ parentFieldId: 4, childFieldLabel: 'Company Name' }]
+        );
+
+        expect(result.lookupFieldIds).toEqual([11]);
+        expect(postedUrls()).toContain('/fields/11');
+        expect(postedUrls()).not.toContain('/fields/20');
+      });
     });
 
     describe('createLookupField', () => {
@@ -207,6 +278,33 @@ describe('QuickBaseClient - Advanced Methods', () => {
 
         await expect(client.createLookupField('bux124', 'bux123', 10, 4, 'X'))
           .rejects.toThrow(/Lookup field 12 was created/);
+      });
+
+      it('should say the lookup was added when re-reading the child fields fails', async () => {
+        mockAxiosInstance.get
+          .mockResolvedValueOnce({ data: [fkField(10)] })
+          .mockRejectedValueOnce(new Error('read refused'));
+        mockAxiosInstance.post.mockResolvedValue({ data: {} });
+
+        const rejection = client.createLookupField('bux124', 'bux123', 10, 4, 'Company Name');
+        await expect(rejection).rejects.toThrow(
+          /lookup of parent field 4 through foreign key 10 WAS added.*default label.*not renamed.*read refused/
+        );
+        expect(postedUrls()).toEqual(['/tables/bux124/relationship/10']);
+      });
+
+      it('should ignore a lookup of the same parent field through a different foreign key', async () => {
+        const otherFkLookup = (id: number) => lookupField(id, 99, 4);
+        mockAxiosInstance.get
+          .mockResolvedValueOnce({ data: [otherFkLookup(20), fkField(10)] })
+          .mockResolvedValueOnce({ data: [otherFkLookup(20), otherFkLookup(22), fkField(10), lookupField(21, 10, 4)] });
+        mockAxiosInstance.post.mockResolvedValue({ data: {} });
+
+        const result = await client.createLookupField('bux124', 'bux123', 10, 4, 'Company Name');
+
+        expect(result).toBe(21);
+        expect(postedUrls()).toContain('/fields/21');
+        expect(postedUrls()).not.toContain('/fields/22');
       });
     });
 

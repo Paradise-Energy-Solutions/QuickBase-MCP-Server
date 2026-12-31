@@ -412,6 +412,14 @@ export class QuickBaseClient {
     const lookups = lookupFields ?? [];
 
     // Validate everything before the first write.
+    const labels = lookups.map(l => l.childFieldLabel.trim());
+    if (labels.some(label => label === '')) {
+      throw new Error('Each lookup field needs a non-empty childFieldLabel');
+    }
+    const duplicateLabel = labels.find((label, i) => labels.indexOf(label) !== i);
+    if (duplicateLabel !== undefined) {
+      throw new Error(`Duplicate childFieldLabel "${duplicateLabel}" in lookupFields`);
+    }
     const parentFieldIds = lookups.map(l => l.parentFieldId);
     const duplicate = parentFieldIds.find((id, i) => parentFieldIds.indexOf(id) !== i);
     if (duplicate !== undefined) {
@@ -431,22 +439,33 @@ export class QuickBaseClient {
       lookupFieldIds: lookups.length > 0 ? parentFieldIds : undefined
     });
     const referenceFieldId: number = relationship.id;
+    // Every new lookup id known so far, so a failure at any step can name them all.
+    const newLookupIds = new Set<number>(
+      (relationship.lookupFields ?? []).map((f: any) => f.id).filter((id: unknown) => typeof id === 'number')
+    );
     const lookupFieldIds: number[] = [];
 
     try {
       if (lookups.length > 0) {
         const childFields = await this.getTableFields(childTableId);
-        for (const lookup of lookups) {
-          const created = QuickBaseClient.findLookup(childFields, referenceFieldId, lookup.parentFieldId);
-          if (!created) {
-            throw new Error(`no lookup field for parent field ${lookup.parentFieldId} appeared in child table ${childTableId}`);
-          }
-          lookupFieldIds.push(created.id);
-          await this.updateField(childTableId, created.id, { label: lookup.childFieldLabel });
+        const found = lookups.map(lookup =>
+          QuickBaseClient.findLookup(childFields, referenceFieldId, lookup.parentFieldId)
+        );
+        found.forEach(f => f && newLookupIds.add(f.id));
+        const missingIndex = found.findIndex(f => !f);
+        if (missingIndex !== -1) {
+          throw new Error(
+            `no lookup field for parent field ${lookups[missingIndex].parentFieldId} appeared in child table ${childTableId}`
+          );
+        }
+        lookupFieldIds.push(...found.map(f => f!.id));
+
+        for (let i = 0; i < lookups.length; i++) {
+          await this.updateField(childTableId, lookupFieldIds[i], { label: lookups[i].childFieldLabel });
         }
       }
     } catch (error) {
-      const known = lookupFieldIds.length > 0 ? ` and lookup field id(s) ${lookupFieldIds.join(', ')}` : '';
+      const known = newLookupIds.size > 0 ? ` and lookup field id(s) ${[...newLookupIds].join(', ')}` : '';
       const message = `Relationship created (foreign key field id ${referenceFieldId}${known}) but a later step failed: ${formatErrorForLog(error)}`;
       console.error(`Error creating advanced relationship: ${message}`);
       throw new Error(message);
@@ -495,7 +514,16 @@ export class QuickBaseClient {
     });
 
     const beforeIds = new Set(before.map(f => f.id));
-    const after = await this.getTableFields(childTableId);
+    let after: any[];
+    try {
+      after = await this.getTableFields(childTableId);
+    } catch (error) {
+      throw new Error(
+        `The lookup of parent field ${parentFieldId} through foreign key ${referenceFieldId} WAS added to the relationship ` +
+        `(it has QuickBase's default label and was not renamed to "${lookupFieldLabel}"), but re-reading the fields of child table ` +
+        `${childTableId} failed: ${formatErrorForLog(error)}`
+      );
+    }
     const created = after.find(f =>
       !beforeIds.has(f.id) &&
       f.mode === 'lookup' &&
@@ -603,7 +631,8 @@ export class QuickBaseClient {
     let skip = 0;
 
     for (;;) {
-      const body: any = { from: tableId, select, options: { skip } };
+      // QuickBase leaves a query unsorted without sortBy, so skip paging needs a stable order.
+      const body: any = { from: tableId, select, sortBy: [{ fieldId: 3, order: 'ASC' }], options: { skip } };
       if (where) {
         body.where = where;
       }

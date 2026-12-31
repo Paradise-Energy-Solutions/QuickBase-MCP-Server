@@ -369,6 +369,7 @@ describe('QuickBaseClient - Utility and Advanced Methods', () => {
         expect(mockAxiosInstance.post).toHaveBeenCalledWith('/records/query', {
           from: 'bux124',
           select: [3, 10],
+          sortBy: [{ fieldId: 3, order: 'ASC' }],
           where: "{10.XEX.''}",
           options: { skip: 0 }
         });
