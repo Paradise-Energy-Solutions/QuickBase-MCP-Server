@@ -147,7 +147,7 @@ describe('Tool Schemas - Validation', () => {
       const validTypes = [
         'text', 'text_choice', 'text_multiline', 'richtext', 'numeric',
         'currency', 'percent', 'date', 'datetime', 'checkbox', 'email',
-        'phone', 'url', 'address', 'file', 'lookup', 'formula', 'reference'
+        'phone', 'url', 'address', 'file', 'formula'
       ];
 
       validTypes.forEach(fieldType => {
@@ -160,6 +160,26 @@ describe('Tool Schemas - Validation', () => {
         };
         expect(CreateFieldSchema.parse(data)).toBeDefined();
       });
+    });
+
+    it('should reject lookup and reference field types', () => {
+      ['lookup', 'reference'].forEach(fieldType => {
+        expect(() => CreateFieldSchema.parse({
+          appId: TEST_APP_ID,
+          confirm: true,
+          tableId: 'bux123',
+          label: 'Test',
+          fieldType
+        })).toThrow();
+      });
+    });
+
+    it('should not offer lookup or reference in the tool definition', () => {
+      const tool = quickbaseTools.find(t => t.name === 'quickbase_create_field') as any;
+      expect(tool.inputSchema.properties.fieldType.enum).not.toContain('lookup');
+      expect(tool.inputSchema.properties.fieldType.enum).not.toContain('reference');
+      expect(tool.inputSchema.properties).not.toHaveProperty('lookupTableId');
+      expect(tool.inputSchema.properties).not.toHaveProperty('lookupFieldId');
     });
 
     it('should reject invalid field type', () => {
@@ -394,24 +414,54 @@ describe('Tool Schemas - Validation', () => {
         confirm: true,
         parentTableId: 'bux123',
         childTableId: 'bux124',
-        foreignKeyFieldId: 15
+        foreignKeyFieldLabel: 'Parent',
+        lookupFieldIds: [6, 7]
       };
       expect(CreateRelationshipSchema.parse(data)).toMatchObject(data);
+    });
+
+    it('should accept the minimal form', () => {
+      expect(CreateRelationshipSchema.parse({
+        appId: TEST_APP_ID,
+        confirm: true,
+        parentTableId: 'bux123',
+        childTableId: 'bux124'
+      })).toBeDefined();
+    });
+
+    it('should reject a supplied foreignKeyFieldId instead of stripping it', () => {
+      const result = CreateRelationshipSchema.safeParse({
+        appId: TEST_APP_ID,
+        confirm: true,
+        parentTableId: 'bux123',
+        childTableId: 'bux124',
+        foreignKeyFieldId: 15
+      });
+      expect(result.success).toBe(false);
+      expect(JSON.stringify((result as any).error.issues)).toMatch(/cannot adopt an existing field.*always creates a new one/);
+    });
+
+    it('should describe a new foreign key field and drop foreignKeyFieldId from the tool definition', () => {
+      const tool = quickbaseTools.find(t => t.name === 'quickbase_create_relationship') as any;
+      expect(tool.description).toMatch(/NEW foreign key field/);
+      expect(tool.inputSchema.properties).not.toHaveProperty('foreignKeyFieldId');
+      expect(tool.inputSchema.properties).toHaveProperty('foreignKeyFieldLabel');
+      expect(tool.inputSchema.properties).toHaveProperty('lookupFieldIds');
+      expect(tool.inputSchema.required).toEqual(expect.arrayContaining(['confirm', 'parentTableId', 'childTableId']));
+      expect(tool.inputSchema.required).not.toContain('foreignKeyFieldId');
     });
 
     it('should require confirm: true', () => {
       expect(() => CreateRelationshipSchema.parse({
         parentTableId: 'bux123',
-        childTableId: 'bux124',
-        foreignKeyFieldId: 15
+        childTableId: 'bux124'
       })).toThrow();
     });
 
     it('should require all table IDs', () => {
       expect(() => CreateRelationshipSchema.parse({
         confirm: true,
-        parentTableId: 'bux123',
-        childTableId: 'bux124'
+        parentTableId: 'bux123'
       })).toThrow();
     });
   });
@@ -442,25 +492,21 @@ describe('Tool Schemas - Validation', () => {
       expect(CreateAdvancedRelationshipSchema.parse(data)).toBeDefined();
     });
 
-    it('should validate relationship type', () => {
-      const oneToMany = {
+    it('should allow only one-to-many, defaulting to it', () => {
+      const base = {
         appId: TEST_APP_ID,
         confirm: true,
         parentTableId: 'bux123',
         childTableId: 'bux124',
-        referenceFieldLabel: 'Parent',
-        relationshipType: 'one-to-many' as const
+        referenceFieldLabel: 'Parent'
       };
-      const manyToMany = {
-        appId: TEST_APP_ID,
-        confirm: true,
-        parentTableId: 'bux123',
-        childTableId: 'bux124',
-        referenceFieldLabel: 'Parent',
-        relationshipType: 'many-to-many' as const
-      };
-      expect(CreateAdvancedRelationshipSchema.parse(oneToMany)).toBeDefined();
-      expect(CreateAdvancedRelationshipSchema.parse(manyToMany)).toBeDefined();
+      expect(CreateAdvancedRelationshipSchema.parse(base).relationshipType).toBe('one-to-many');
+      expect(CreateAdvancedRelationshipSchema.parse({ ...base, relationshipType: 'one-to-many' })).toBeDefined();
+      expect(() => CreateAdvancedRelationshipSchema.parse({ ...base, relationshipType: 'many-to-many' })).toThrow();
+
+      const tool = quickbaseTools.find(t => t.name === 'quickbase_create_advanced_relationship') as any;
+      expect(tool.inputSchema.properties.relationshipType.enum).toEqual(['one-to-many']);
+      expect(tool.inputSchema.properties.relationshipType.description).toMatch(/quickbase_create_junction_table/);
     });
   });
 

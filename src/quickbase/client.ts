@@ -176,7 +176,6 @@ export class QuickBaseClient {
 
   async createField(tableId: string, field: QuickBaseField): Promise<number> {
     const fieldData: any = {
-      tableId,
       label: field.label,
       fieldType: field.fieldType,
       required: field.required,
@@ -194,21 +193,12 @@ export class QuickBaseClient {
       fieldData.formula = field.formula;
     }
 
-    if (field.lookupReference && field.fieldType === 'lookup') {
-      fieldData.properties = {
-        lookupReference: field.lookupReference
-      };
-    }
-
-    const response = await this.axios.post('/fields', fieldData);
+    const response = await this.axios.post('/fields', fieldData, { params: { tableId } });
     return response.data.id;
   }
 
   async updateField(tableId: string, fieldId: number, updates: Partial<QuickBaseField>): Promise<void> {
-    await this.axios.post(`/fields/${fieldId}`, {
-      tableId,
-      ...updates
-    });
+    await this.axios.post(`/fields/${fieldId}`, updates, { params: { tableId } });
   }
 
   async deleteField(tableId: string, fieldId: number): Promise<void> {
@@ -328,11 +318,31 @@ export class QuickBaseClient {
 
   // ========== RELATIONSHIP METHODS ==========
 
-  async createRelationship(parentTableId: string, childTableId: string, foreignKeyFieldId: number): Promise<void> {
-    await this.axios.post(`/tables/${childTableId}/relationship`, {
-      parentTableId,
-      foreignKeyFieldId
-    });
+  /**
+   * Create a relationship. QuickBase always creates a NEW foreign key field in
+   * the child table (it cannot adopt an existing field). Returns the response,
+   * whose `id` is both the relationship id and the foreign key field id.
+   */
+  async createRelationship(
+    parentTableId: string,
+    childTableId: string,
+    options: { foreignKeyFieldLabel?: string; lookupFieldIds?: number[] } = {}
+  ): Promise<any> {
+    const body: any = { parentTableId };
+    if (options.foreignKeyFieldLabel !== undefined) {
+      body.foreignKeyField = { label: options.foreignKeyFieldLabel };
+    }
+    if (options.lookupFieldIds !== undefined) {
+      body.lookupFieldIds = options.lookupFieldIds;
+    }
+
+    const response = await this.axios.post(`/tables/${childTableId}/relationship`, body);
+    if (response?.data?.id == null) {
+      throw new Error(
+        `QuickBase did not return a relationship id when relating ${childTableId} to ${parentTableId}`
+      );
+    }
+    return response.data;
   }
 
   /**
@@ -379,50 +389,96 @@ export class QuickBaseClient {
 
   // ========== ENHANCED RELATIONSHIP METHODS ==========
 
-  async createAdvancedRelationship(
-    parentTableId: string, 
-    childTableId: string, 
-    referenceFieldLabel: string,
-    lookupFields?: Array<{ parentFieldId: number; childFieldLabel: string }>,
-    relationshipType: 'one-to-many' | 'many-to-many' = 'one-to-many'
-  ): Promise<{ referenceFieldId: number; lookupFieldIds: number[] }> {
-    try {
-      // Step 1: Create the reference field in the child table
-      const referenceFieldId = await this.createField(childTableId, {
-        label: referenceFieldLabel,
-        fieldType: 'reference',
-        required: false,
-        unique: false,
-        properties: {
-          lookupTableId: parentTableId
-        }
-      });
-
-      // Step 2: Create the relationship
-      await this.createRelationship(parentTableId, childTableId, referenceFieldId);
-
-      // Step 3: Create lookup fields if specified
-      const lookupFieldIds: number[] = [];
-      if (lookupFields && lookupFields.length > 0) {
-        for (const lookup of lookupFields) {
-          const lookupFieldId = await this.createLookupField(
-            childTableId,
-            parentTableId,
-            referenceFieldId,
-            lookup.parentFieldId,
-            lookup.childFieldLabel
-          );
-          lookupFieldIds.push(lookupFieldId);
-        }
-      }
-
-      return { referenceFieldId, lookupFieldIds };
-    } catch (error) {
-      console.error(`Error creating advanced relationship: ${formatErrorForLog(error)}`);
-      throw error;
-    }
+  /** Find the lookup field in `fields` that pulls `parentFieldId` through `referenceFieldId`. */
+  private static findLookup(fields: any[], referenceFieldId: number, parentFieldId: number): any | undefined {
+    return fields.find(f =>
+      f.mode === 'lookup' &&
+      f.properties?.lookupReferenceFieldId === referenceFieldId &&
+      f.properties?.lookupTargetFieldId === parentFieldId
+    );
   }
 
+  /**
+   * Create a one-to-many relationship in a single call. QuickBase creates the
+   * foreign key field and the lookups; the lookups are then renamed to the
+   * requested labels.
+   */
+  async createAdvancedRelationship(
+    parentTableId: string,
+    childTableId: string,
+    referenceFieldLabel: string,
+    lookupFields?: Array<{ parentFieldId: number; childFieldLabel: string }>
+  ): Promise<{ referenceFieldId: number; lookupFieldIds: number[] }> {
+    const lookups = lookupFields ?? [];
+
+    // Validate everything before the first write.
+    const labels = lookups.map(l => l.childFieldLabel.trim());
+    if (labels.some(label => label === '')) {
+      throw new Error('Each lookup field needs a non-empty childFieldLabel');
+    }
+    const duplicateLabel = labels.find((label, i) => labels.indexOf(label) !== i);
+    if (duplicateLabel !== undefined) {
+      throw new Error(`Duplicate childFieldLabel "${duplicateLabel}" in lookupFields`);
+    }
+    const parentFieldIds = lookups.map(l => l.parentFieldId);
+    const duplicate = parentFieldIds.find((id, i) => parentFieldIds.indexOf(id) !== i);
+    if (duplicate !== undefined) {
+      throw new Error(`Duplicate parentFieldId ${duplicate} in lookupFields`);
+    }
+    if (lookups.length > 0) {
+      const parentFields = await this.getTableFields(parentTableId);
+      const parentIds = new Set(parentFields.map(f => f.id));
+      const missing = parentFieldIds.filter(id => !parentIds.has(id));
+      if (missing.length > 0) {
+        throw new Error(`Parent field(s) ${missing.join(', ')} not found in parent table ${parentTableId}`);
+      }
+    }
+
+    const relationship = await this.createRelationship(parentTableId, childTableId, {
+      foreignKeyFieldLabel: referenceFieldLabel,
+      lookupFieldIds: lookups.length > 0 ? parentFieldIds : undefined
+    });
+    const referenceFieldId: number = relationship.id;
+    // Every new lookup id known so far, so a failure at any step can name them all.
+    const newLookupIds = new Set<number>(
+      (relationship.lookupFields ?? []).map((f: any) => f.id).filter((id: unknown) => typeof id === 'number')
+    );
+    const lookupFieldIds: number[] = [];
+
+    try {
+      if (lookups.length > 0) {
+        const childFields = await this.getTableFields(childTableId);
+        const found = lookups.map(lookup =>
+          QuickBaseClient.findLookup(childFields, referenceFieldId, lookup.parentFieldId)
+        );
+        found.forEach(f => f && newLookupIds.add(f.id));
+        const missingIndex = found.findIndex(f => !f);
+        if (missingIndex !== -1) {
+          throw new Error(
+            `no lookup field for parent field ${lookups[missingIndex].parentFieldId} appeared in child table ${childTableId}`
+          );
+        }
+        lookupFieldIds.push(...found.map(f => f!.id));
+
+        for (let i = 0; i < lookups.length; i++) {
+          await this.updateField(childTableId, lookupFieldIds[i], { label: lookups[i].childFieldLabel });
+        }
+      }
+    } catch (error) {
+      const known = newLookupIds.size > 0 ? ` and lookup field id(s) ${[...newLookupIds].join(', ')}` : '';
+      const message = `Relationship created (foreign key field id ${referenceFieldId}${known}) but a later step failed: ${formatErrorForLog(error)}`;
+      console.error(`Error creating advanced relationship: ${message}`);
+      throw new Error(message);
+    }
+
+    return { referenceFieldId, lookupFieldIds };
+  }
+
+  /**
+   * Add a lookup to an existing relationship. QuickBase has no "create lookup
+   * field" call: lookups are added through the relationship update, which gives
+   * the new field a default label, so it is renamed afterwards.
+   */
   async createLookupField(
     childTableId: string,
     parentTableId: string,
@@ -430,19 +486,64 @@ export class QuickBaseClient {
     parentFieldId: number,
     lookupFieldLabel: string
   ): Promise<number> {
-    const response = await this.axios.post('/fields', {
-      tableId: childTableId,
-      label: lookupFieldLabel,
-      fieldType: 'lookup',
-      properties: {
-        lookupReference: {
-          tableId: parentTableId,
-          fieldId: parentFieldId,
-          referenceFieldId: referenceFieldId
-        }
-      }
+    const before = await this.getTableFields(childTableId);
+    const referenceField = before.find(f => f.id === referenceFieldId);
+    if (!referenceField) {
+      throw new Error(`Reference field ${referenceFieldId} not found in child table ${childTableId}`);
+    }
+    if (referenceField.properties?.foreignKey !== true) {
+      throw new Error(`Field ${referenceFieldId} in child table ${childTableId} is not a foreign key field`);
+    }
+    const masterTableId = referenceField.properties?.masterTableId;
+    // QuickBase records no parent on a broken relationship, so that is a mismatch too.
+    if (masterTableId !== parentTableId) {
+      throw new Error(
+        `Foreign key field ${referenceFieldId} points at table ${masterTableId ?? 'unknown'}, not ${parentTableId}`
+      );
+    }
+
+    const existing = QuickBaseClient.findLookup(before, referenceFieldId, parentFieldId);
+    if (existing) {
+      throw new Error(
+        `A lookup of parent field ${parentFieldId} through foreign key ${referenceFieldId} already exists (field ${existing.id})`
+      );
+    }
+
+    await this.axios.post(`/tables/${childTableId}/relationship/${referenceFieldId}`, {
+      lookupFieldIds: [parentFieldId]
     });
-    return response.data.id;
+
+    const beforeIds = new Set(before.map(f => f.id));
+    let after: any[];
+    try {
+      after = await this.getTableFields(childTableId);
+    } catch (error) {
+      throw new Error(
+        `The lookup of parent field ${parentFieldId} through foreign key ${referenceFieldId} WAS added to the relationship ` +
+        `(it has QuickBase's default label and was not renamed to "${lookupFieldLabel}"), but re-reading the fields of child table ` +
+        `${childTableId} failed: ${formatErrorForLog(error)}`
+      );
+    }
+    const created = after.find(f =>
+      !beforeIds.has(f.id) &&
+      f.mode === 'lookup' &&
+      f.properties?.lookupReferenceFieldId === referenceFieldId &&
+      f.properties?.lookupTargetFieldId === parentFieldId
+    );
+    if (!created) {
+      throw new Error(
+        `The relationship was updated but no new lookup field for parent field ${parentFieldId} appeared in child table ${childTableId}`
+      );
+    }
+
+    try {
+      await this.updateField(childTableId, created.id, { label: lookupFieldLabel });
+    } catch (error) {
+      throw new Error(
+        `Lookup field ${created.id} was created but renaming it to "${lookupFieldLabel}" failed: ${formatErrorForLog(error)}`
+      );
+    }
+    return created.id;
   }
 
   async validateRelationship(
@@ -471,30 +572,42 @@ export class QuickBaseClient {
       // Check if foreign key field exists
       const childFields = await this.getTableFields(childTableId);
       const foreignKeyField = childFields.find(field => field.id === foreignKeyFieldId);
+      let checkOrphans = true;
       if (!foreignKeyField) {
         issues.push(`Foreign key field ${foreignKeyFieldId} not found in child table`);
-      } else if (foreignKeyField.fieldType !== 'reference') {
-        issues.push(`Field ${foreignKeyFieldId} is not a reference field`);
+        checkOrphans = false;
+      } else if (foreignKeyField.properties?.foreignKey !== true) {
+        issues.push(`Field ${foreignKeyFieldId} is not a foreign key field`);
+        checkOrphans = false;
+      } else {
+        const masterTableId = foreignKeyField.properties?.masterTableId;
+        // QuickBase records no parent on a broken relationship, so that is a mismatch too.
+        if (masterTableId !== parentTableId) {
+          issues.push(`Field ${foreignKeyFieldId} points at table ${masterTableId ?? 'unknown'}, not parent table ${parentTableId}`);
+          checkOrphans = false;
+        }
       }
 
-      // Batch the orphan check: fetch all parent record IDs in a single query,
-      // then do an in-memory comparison instead of one HTTP call per child record.
-      const childRecords = await this.getRecords(childTableId, {
-        select: [3, foreignKeyFieldId],
-        where: `{${foreignKeyFieldId}.XEX.''}` // child records that have a non-empty FK
-      });
+      if (checkOrphans) {
+        const parentKeyFid: number = foreignKeyField.properties?.masterTableKeyFid ?? 3;
+        const toKey = (cell: any): string => {
+          const value = cell?.value;
+          const raw = value !== null && typeof value === 'object' ? value.id : value;
+          return raw == null ? '' : String(raw);
+        };
 
-      if (childRecords.length > 0) {
-        const parentRecords = await this.getRecords(parentTableId, { select: [3] });
-        const parentIdSet = new Set(
-          parentRecords
-            .map(r => r[3]?.value)
-            .filter((v): v is number | string => v != null)
+        const childRecords = await this.getAllRecords(
+          childTableId, [3, foreignKeyFieldId], `{${foreignKeyFieldId}.XEX.''}`
         );
-        for (const record of childRecords) {
-          const fk = record[foreignKeyFieldId]?.value;
-          if (fk != null && !parentIdSet.has(fk)) {
-            orphanedRecords++;
+
+        if (childRecords.length > 0) {
+          const parentRecords = await this.getAllRecords(parentTableId, [parentKeyFid]);
+          const parentKeys = new Set(parentRecords.map(r => toKey(r[parentKeyFid])).filter(k => k !== ''));
+          for (const record of childRecords) {
+            const fk = toKey(record[foreignKeyFieldId]);
+            if (fk !== '' && !parentKeys.has(fk)) {
+              orphanedRecords++;
+            }
           }
         }
       }
@@ -507,6 +620,35 @@ export class QuickBaseClient {
       issues,
       orphanedRecords
     };
+  }
+
+  /**
+   * Read every record matching `where`, paging with `options.skip` until
+   * `metadata.totalRecords` is reached (or a page comes back empty).
+   */
+  private async getAllRecords(tableId: string, select: number[], where?: string): Promise<any[]> {
+    const records: any[] = [];
+    let skip = 0;
+
+    for (;;) {
+      // QuickBase leaves a query unsorted without sortBy, so skip paging needs a stable order.
+      const body: any = { from: tableId, select, sortBy: [{ fieldId: 3, order: 'ASC' }], options: { skip } };
+      if (where) {
+        body.where = where;
+      }
+      const response = await this.axios.post('/records/query', body);
+
+      const page: any[] = response.data?.data ?? [];
+      records.push(...page);
+
+      const total = response.data?.metadata?.totalRecords;
+      if (page.length === 0 || typeof total !== 'number' || records.length >= total) {
+        break;
+      }
+      skip += page.length;
+    }
+
+    return records;
   }
 
   async getRelationshipDetails(tableId: string, includeFields: boolean = true): Promise<any> {
@@ -547,6 +689,24 @@ export class QuickBaseClient {
     }
   }
 
+  private static readonly FIELD_TYPE_ALIASES: Record<string, string> = {
+    text_choice: 'text-multiple-choice',
+    text_multiline: 'text-multi-line',
+    richtext: 'rich-text',
+    multiselect: 'multitext'
+  };
+
+  private static readonly API_FIELD_TYPES = new Set([
+    'text', 'text-multiple-choice', 'text-multi-line', 'rich-text', 'numeric', 'currency', 'rating', 'percent',
+    'multitext', 'email', 'url', 'duration', 'date', 'datetime', 'timestamp', 'timeofday', 'checkbox', 'user',
+    'multiuser', 'address', 'phone', 'file'
+  ]);
+
+  /**
+   * Create a junction table linking two parent tables. Everything is validated
+   * before the table is created. If a later step fails the table is left in
+   * place and the error names it, so nothing is deleted behind the caller's back.
+   */
   async createJunctionTable(
     junctionTableName: string,
     table1Id: string,
@@ -555,59 +715,65 @@ export class QuickBaseClient {
     table2FieldLabel: string,
     additionalFields?: Array<{ label: string; fieldType: string }>
   ): Promise<{ junctionTableId: string; table1ReferenceFieldId: number; table2ReferenceFieldId: number }> {
+    // Validate everything before the first write.
+    await this.getTableInfo(table1Id);
+    await this.getTableInfo(table2Id);
+
+    const extras = (additionalFields ?? []).map(field => {
+      const apiType = QuickBaseClient.FIELD_TYPE_ALIASES[field.fieldType] ?? field.fieldType;
+      if (!QuickBaseClient.API_FIELD_TYPES.has(apiType)) {
+        throw new Error(
+          `Unsupported junction table field type "${field.fieldType}" for field "${field.label}"`
+        );
+      }
+      return { label: field.label, fieldType: apiType };
+    });
+
+    const labels = [table1FieldLabel, table2FieldLabel, ...extras.map(f => f.label)];
+    if (labels.some(label => typeof label !== 'string' || label.trim() === '')) {
+      throw new Error('Junction table field labels must not be empty');
+    }
+    const normalized = labels.map(label => label.trim().toLowerCase());
+    const repeated = normalized.find((label, i) => normalized.indexOf(label) !== i);
+    if (repeated !== undefined) {
+      throw new Error(`Junction table field labels must be unique (ignoring case); "${repeated}" is repeated`);
+    }
+
+    const junctionTableId = await this.createTable({
+      name: junctionTableName,
+      description: `Junction table for many-to-many relationship between tables ${table1Id} and ${table2Id}`
+    });
+
+    let step = 'creating the first relationship';
     try {
-      // Step 1: Create the junction table
-      const junctionTableId = await this.createTable({
-        name: junctionTableName,
-        description: `Junction table for many-to-many relationship between tables ${table1Id} and ${table2Id}`
-      });
+      const first = await this.createRelationship(table1Id, junctionTableId, { foreignKeyFieldLabel: table1FieldLabel });
+      const table1ReferenceFieldId: number = first.id;
 
-      // Step 2: Create reference field to first table
-      const table1ReferenceFieldId = await this.createField(junctionTableId, {
-        label: table1FieldLabel,
-        fieldType: 'reference',
-        required: true,
-        unique: false,
-        properties: {
-          lookupTableId: table1Id
-        }
-      });
+      step = 'creating the second relationship';
+      const second = await this.createRelationship(table2Id, junctionTableId, { foreignKeyFieldLabel: table2FieldLabel });
+      const table2ReferenceFieldId: number = second.id;
 
-      // Step 3: Create reference field to second table
-      const table2ReferenceFieldId = await this.createField(junctionTableId, {
-        label: table2FieldLabel,
-        fieldType: 'reference',
-        required: true,
-        unique: false,
-        properties: {
-          lookupTableId: table2Id
-        }
-      });
+      step = 'marking the foreign key fields required';
+      await this.updateField(junctionTableId, table1ReferenceFieldId, { required: true });
+      await this.updateField(junctionTableId, table2ReferenceFieldId, { required: true });
 
-      // Step 4: Create relationships
-      await this.createRelationship(table1Id, junctionTableId, table1ReferenceFieldId);
-      await this.createRelationship(table2Id, junctionTableId, table2ReferenceFieldId);
-
-      // Step 5: Create additional fields if specified
-      if (additionalFields && additionalFields.length > 0) {
-        for (const field of additionalFields) {
-          await this.createField(junctionTableId, {
-            label: field.label,
-            fieldType: field.fieldType as any,
-            required: false,
-            unique: false
-          });
-        }
+      for (const field of extras) {
+        step = `creating field "${field.label}"`;
+        await this.createField(junctionTableId, {
+          label: field.label,
+          fieldType: field.fieldType as any,
+          required: false,
+          unique: false
+        });
       }
 
-      return {
-        junctionTableId,
-        table1ReferenceFieldId,
-        table2ReferenceFieldId
-      };
+      return { junctionTableId, table1ReferenceFieldId, table2ReferenceFieldId };
     } catch (error) {
-      console.error(`Error creating junction table: ${formatErrorForLog(error)}`);
-      throw error;
+      const message =
+        `Junction table ${junctionTableId} was created but ${step} failed: ${formatErrorForLog(error)}. ` +
+        `The table was left in place; delete it with quickbase_delete_table or finish the setup by hand.`;
+      console.error(`Error creating junction table: ${message}`);
+      throw new Error(message);
     }
   }
 

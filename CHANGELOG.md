@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When an abandoned impersonation had already ended, the relay's cleanup took QuickBase's "No active impersonation" answer for a failure and kept retrying while other sessions' Pipeline calls waited. The cleanup now counts it as ended.
 - A dropped bookmarklet connection (closed or reloaded tab) no longer swallows the next request.
 - `quickbase_get_relationships` and `quickbase_get_relationship_details` failed because they called a path QuickBase does not offer for reading. They now read the list path, follow every page, and report each foreign key field ID. The details tool now returns each relationship's own key, lookup and summary fields in place of `relatedFields`, which was always empty. Both list only the relationships in which the given table is the child.
+- `quickbase_create_field` and `quickbase_update_field` sent `tableId` in the body; QuickBase needs it as a query parameter. `lookup` and `reference` are no longer offered as field types, because the API rejects them.
+- `quickbase_create_relationship` no longer takes `foreignKeyFieldId` (QuickBase discarded it and always created a new foreign key field). A supplied `foreignKeyFieldId` is now rejected with an explanation. New optional `foreignKeyFieldLabel` and `lookupFieldIds`; the reply names the new foreign key field.
+- `quickbase_create_lookup_field` now adds the lookup through the relationship update and renames it, refusing a missing, non-foreign-key or wrong-parent field or an existing lookup before it writes.
+- `quickbase_create_advanced_relationship` makes one relationship call (no extra foreign key field) and renames the lookups; `relationshipType` is limited to `one-to-many`. It checks the lookup fields before writing and names the foreign key field if a later step fails.
+- `quickbase_create_junction_table` validates both tables, field types (aliases `text_choice`, `text_multiline`, `richtext`, `multiselect` are translated) and labels before creating anything. If a later step fails, the table is left in place and the error names it.
+- `quickbase_validate_relationship` recognises a foreign key by its property (any field type), checks the parent table, compares against the parent key field (not always 3) and user-object keys, and pages through all records.
 
 ## [1.0.0] - 2024-12-11
 

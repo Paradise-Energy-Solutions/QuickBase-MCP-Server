@@ -228,13 +228,14 @@ describe('QuickBaseClient', () => {
         expect(mockAxiosInstance.post).toHaveBeenCalledWith(
           '/fields',
           expect.objectContaining({
-            tableId: 'bux123',
             label: 'Email',
             fieldType: 'email',
             required: false,
             unique: false
-          })
+          }),
+          { params: { tableId: 'bux123' } }
         );
+        expect(mockAxiosInstance.post.mock.calls[0][1]).not.toHaveProperty('tableId');
         expect(result).toBe(42);
       });
 
@@ -257,7 +258,8 @@ describe('QuickBaseClient', () => {
             label: 'Status',
             fieldType: 'text_choice',
             properties: { choices: ['Active', 'Inactive'] }
-          })
+          }),
+          { params: { tableId: 'bux123' } }
         );
       });
 
@@ -280,7 +282,8 @@ describe('QuickBaseClient', () => {
             label: 'Total',
             fieldType: 'formula',
             formula: '{1} + {2}'
-          })
+          }),
+          { params: { tableId: 'bux123' } }
         );
       });
     });
@@ -293,10 +296,8 @@ describe('QuickBaseClient', () => {
 
         expect(mockAxiosInstance.post).toHaveBeenCalledWith(
           '/fields/42',
-          expect.objectContaining({
-            tableId: 'bux123',
-            label: 'UpdatedEmail'
-          })
+          { label: 'UpdatedEmail' },
+          { params: { tableId: 'bux123' } }
         );
       });
     });
@@ -560,18 +561,49 @@ describe('QuickBaseClient', () => {
 
   describe('Relationship Methods', () => {
     describe('createRelationship', () => {
-      it('should create a relationship', async () => {
-        mockAxiosInstance.post.mockResolvedValue({});
+      const response = {
+        id: 15,
+        parentTableId: 'bux123',
+        childTableId: 'bux124',
+        isCrossApp: false,
+        foreignKeyField: { id: 15, label: 'Parent', type: 'numeric' },
+        lookupFields: [{ id: 16, label: 'Name', type: 'text' }]
+      };
 
-        await client.createRelationship('bux123', 'bux124', 15);
+      it('should post only the contract keys and return the response data', async () => {
+        mockAxiosInstance.post.mockResolvedValue({ data: response });
+
+        const result = await client.createRelationship('bux123', 'bux124', {
+          foreignKeyFieldLabel: 'Parent',
+          lookupFieldIds: [6]
+        });
 
         expect(mockAxiosInstance.post).toHaveBeenCalledWith(
           '/tables/bux124/relationship',
           {
             parentTableId: 'bux123',
-            foreignKeyFieldId: 15
+            foreignKeyField: { label: 'Parent' },
+            lookupFieldIds: [6]
           }
         );
+        expect(result).toEqual(response);
+      });
+
+      it('should omit absent options', async () => {
+        mockAxiosInstance.post.mockResolvedValue({ data: response });
+
+        await client.createRelationship('bux123', 'bux124');
+
+        expect(mockAxiosInstance.post).toHaveBeenCalledWith(
+          '/tables/bux124/relationship',
+          { parentTableId: 'bux123' }
+        );
+      });
+
+      it('should throw when the response has no id', async () => {
+        mockAxiosInstance.post.mockResolvedValue({ data: {} });
+
+        await expect(client.createRelationship('bux123', 'bux124')).rejects.toThrow(/relationship id/);
       });
     });
 
@@ -689,6 +721,7 @@ describe('QuickBaseClient', () => {
         const result = await client.getRelationshipDetails('bux124', false);
 
         expect(result.relationships.map((r: any) => r.foreignKeyFieldId)).toEqual([8, 9]);
+        expect(result.relationships[0]).not.toHaveProperty('foreignKeyField');
       });
 
       it('should pass each relationship its own key, lookup and summary fields', async () => {

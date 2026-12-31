@@ -28,10 +28,6 @@ import {
   UpdateRecordSchema,
   BulkCreateSchema,
   SearchRecordsSchema,
-  CreateRelationshipSchema,
-  CreateAdvancedRelationshipSchema,
-  CreateLookupFieldSchema,
-  ValidateRelationshipSchema,
   CreateJunctionTableSchema,
   GetRelationshipDetailsSchema,
   CreateWebhookSchema,
@@ -51,6 +47,7 @@ import {
   BatchGetPipelineStepsSchema,
   StartImpersonationSchema
 } from './tools/index.js';
+import { createRelationshipHandlers } from './tools/relationshipHandlers.js';
 import { AppConfig, QuickBaseConfig } from './types/quickbase.js';
 import { envFlag, loadAppRegistry, loadDotenv } from './utils/env.js';
 import { formatErrorForLog } from './utils/errors.js';
@@ -343,10 +340,7 @@ class QuickBaseMCPServer {
           required: a.required,
           unique: a.unique,
           choices: a.choices,
-          formula: a.formula,
-          lookupReference: a.lookupTableId
-            ? { tableId: a.lookupTableId, fieldId: a.lookupFieldId as number }
-            : undefined
+          formula: a.formula
         });
         return `Field created with ID: ${fieldId}`;
       },
@@ -424,11 +418,7 @@ class QuickBaseMCPServer {
       },
 
       // ========== RELATIONSHIPS ==========
-      quickbase_create_relationship: async (args) => {
-        const a = parseArgs('quickbase_create_relationship', CreateRelationshipSchema, args);
-        await getClient(a.appId).createRelationship(a.parentTableId, a.childTableId, a.foreignKeyFieldId);
-        return `Relationship created between ${a.parentTableId} and ${a.childTableId}`;
-      },
+      ...createRelationshipHandlers(getClient, parseArgs),
 
       quickbase_get_relationships: async (args) => {
         const a = parseArgs('quickbase_get_relationships', TableIdSchema, args);
@@ -447,33 +437,6 @@ class QuickBaseMCPServer {
       },
 
       // ========== ENHANCED RELATIONSHIPS ==========
-      quickbase_create_advanced_relationship: async (args) => {
-        const a = parseArgs('quickbase_create_advanced_relationship', CreateAdvancedRelationshipSchema, args);
-        return JSON.stringify(
-          await getClient(a.appId).createAdvancedRelationship(
-            a.parentTableId, a.childTableId, a.referenceFieldLabel,
-            a.lookupFields, a.relationshipType as any
-          ),
-          null, 2
-        );
-      },
-
-      quickbase_create_lookup_field: async (args) => {
-        const a = parseArgs('quickbase_create_lookup_field', CreateLookupFieldSchema, args);
-        const lookupFieldId = await getClient(a.appId).createLookupField(
-          a.childTableId, a.parentTableId, a.referenceFieldId, a.parentFieldId, a.lookupFieldLabel
-        );
-        return `Lookup field created with ID: ${lookupFieldId}`;
-      },
-
-      quickbase_validate_relationship: async (args) => {
-        const a = parseArgs('quickbase_validate_relationship', ValidateRelationshipSchema, args);
-        return JSON.stringify(
-          await getClient(a.appId).validateRelationship(a.parentTableId, a.childTableId, a.foreignKeyFieldId),
-          null, 2
-        );
-      },
-
       quickbase_get_relationship_details: async (args) => {
         const a = parseArgs('quickbase_get_relationship_details', GetRelationshipDetailsSchema, args);
         return JSON.stringify(await getClient(a.appId).getRelationshipDetails(a.tableId, a.includeFields), null, 2);

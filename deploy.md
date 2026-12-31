@@ -162,7 +162,7 @@ await client.createField('your_table_id_here', {
 await client.createRelationship(
   'your_parent_table_id_here', // parent table
   'your_child_table_id_here',  // child table
-  123 // field ID in child table
+  { foreignKeyFieldLabel: 'Related Sales Rep' } // QuickBase creates the foreign key field in the child table itself
 );
 ```
 
