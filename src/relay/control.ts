@@ -406,7 +406,13 @@ export class Control {
       );
       if (!admission.admitted) throw new Error('the lock was not available for the cleanup');
       const result = await admission.value;
-      if (result.status === 0 || result.status >= 400) throw new Error(`the end request was answered with status ${result.status}`);
+      // QuickBase answers 400 "No active impersonation in progress" when there is nothing to end.
+      // The hold has been idle for the whole TTL, so that is the end of it.
+      const message = (result.data as { message?: unknown } | null | undefined)?.message;
+      const nothingActive = result.status === 400 && /no active impersonation/i.test(String(message));
+      if ((result.status === 0 || result.status >= 400) && !nothingActive) {
+        throw new Error(`the end request was answered with status ${result.status}`);
+      }
     } catch (err) {
       this.deps.log(`could not end the abandoned impersonation (will retry while the lock is held): ${err instanceof Error ? err.message : String(err)}`);
       throw err; // the lock keeps everyone waiting and retries instead of handing over a live impersonation
