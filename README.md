@@ -19,7 +19,7 @@ A Model Context Protocol (MCP) server that provides maximum flexibility for Quic
 - Create new fields (all types supported)
 - Update existing fields
 - Delete fields
-- Support for lookups, formulas, relationships
+- Support for formulas and relationships (lookups are added through the relationship tools)
 
 ### Record Operations
 - Query records with filtering and sorting
@@ -31,7 +31,7 @@ A Model Context Protocol (MCP) server that provides maximum flexibility for Quic
 - Bulk operations
 
 ### Relationship Management
-- Create parent-child relationships
+- Create parent-child relationships (QuickBase creates a new foreign key field in the child table)
 - Get existing relationships
 - Foreign key management
 
@@ -195,7 +195,7 @@ App registration is read from the `.env` file in the server's package directory.
 
 ### Field Tools
 - `quickbase_get_table_fields` - Get all fields
-- `quickbase_create_field` - Create new field
+- `quickbase_create_field` - Create new field (not foreign key or lookup fields: use the relationship tools)
 - `quickbase_update_field` - Update existing field
 - `quickbase_delete_field` - Delete field
 
@@ -209,13 +209,13 @@ App registration is read from the `.env` file in the server's package directory.
 - `quickbase_search_records` - Search by text
 
 ### Relationship Tools
-- `quickbase_create_relationship` - Create table relationship
+- `quickbase_create_relationship` - Create a table relationship; QuickBase always creates a NEW foreign key field in the child table, optionally named (`foreignKeyFieldLabel`) and with lookups (`lookupFieldIds`)
 - `quickbase_get_relationships` - Get existing relationships
-- `quickbase_create_advanced_relationship` - Create relationship with advanced options
-- `quickbase_create_lookup_field` - Create a lookup field from a relationship
-- `quickbase_validate_relationship` - Validate a relationship configuration
+- `quickbase_create_advanced_relationship` - Create a one-to-many relationship with a new foreign key field and renamed lookup fields in one step
+- `quickbase_create_lookup_field` - Add a lookup to an existing relationship (through its foreign key field) and rename it
+- `quickbase_validate_relationship` - Check that a field is a foreign key to the parent table and count orphaned child records
 - `quickbase_get_relationship_details` - Get full relationship details
-- `quickbase_create_junction_table` - Create a many-to-many junction table
+- `quickbase_create_junction_table` - Create a many-to-many junction table (validated first; left in place, and named in the error, if a later step fails)
 
 ### Webhook Tools
 - `quickbase_create_webhook` - Create a webhook
@@ -402,9 +402,9 @@ A userscript manager (Tampermonkey and similar) could run the bookmarklet code a
 - `url` - URL field
 - `address` - Address field
 - `file` - File attachment
-- `lookup` - Lookup from another table
 - `formula` - Calculated field
-- `reference` - Table reference
+
+Lookup and foreign key (reference) fields are not created with `quickbase_create_field`; use `quickbase_create_relationship`, `quickbase_create_advanced_relationship` or `quickbase_create_lookup_field`.
 
 ## Development
 

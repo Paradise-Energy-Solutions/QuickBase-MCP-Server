@@ -343,10 +343,7 @@ class QuickBaseMCPServer {
           required: a.required,
           unique: a.unique,
           choices: a.choices,
-          formula: a.formula,
-          lookupReference: a.lookupTableId
-            ? { tableId: a.lookupTableId, fieldId: a.lookupFieldId as number }
-            : undefined
+          formula: a.formula
         });
         return `Field created with ID: ${fieldId}`;
       },
@@ -426,8 +423,13 @@ class QuickBaseMCPServer {
       // ========== RELATIONSHIPS ==========
       quickbase_create_relationship: async (args) => {
         const a = parseArgs('quickbase_create_relationship', CreateRelationshipSchema, args);
-        await getClient(a.appId).createRelationship(a.parentTableId, a.childTableId, a.foreignKeyFieldId);
-        return `Relationship created between ${a.parentTableId} and ${a.childTableId}`;
+        const relationship = await getClient(a.appId).createRelationship(a.parentTableId, a.childTableId, {
+          foreignKeyFieldLabel: a.foreignKeyFieldLabel,
+          lookupFieldIds: a.lookupFieldIds
+        });
+        const lookupIds = (relationship.lookupFields ?? []).map((f: any) => f.id);
+        const lookupNote = lookupIds.length > 0 ? ` and lookup field ID(s): ${lookupIds.join(', ')}` : '';
+        return `Relationship created between ${a.parentTableId} and ${a.childTableId}. New foreign key field ID: ${relationship.id}${lookupNote}`;
       },
 
       quickbase_get_relationships: async (args) => {
@@ -452,7 +454,7 @@ class QuickBaseMCPServer {
         return JSON.stringify(
           await getClient(a.appId).createAdvancedRelationship(
             a.parentTableId, a.childTableId, a.referenceFieldLabel,
-            a.lookupFields, a.relationshipType as any
+            a.lookupFields
           ),
           null, 2
         );

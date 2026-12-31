@@ -106,14 +106,12 @@ const CreateFieldSchema = z.object({
   fieldType: z.enum([
     'text', 'text_choice', 'text_multiline', 'richtext', 'numeric', 
     'currency', 'percent', 'date', 'datetime', 'checkbox', 'email', 
-    'phone', 'url', 'address', 'file', 'lookup', 'formula', 'reference'
+    'phone', 'url', 'address', 'file', 'formula'
   ]).describe('Type of field'),
   required: z.boolean().default(false).describe('Whether field is required'),
   unique: z.boolean().default(false).describe('Whether field must be unique'),
   choices: z.array(z.string().max(256)).max(500).optional().describe('Choices for choice fields'),
-  formula: z.string().max(10000).optional().describe('Formula for formula fields'),
-  lookupTableId: z.string().min(3).max(64).optional().describe('Table ID for lookup fields'),
-  lookupFieldId: z.number().optional().describe('Field ID for lookup fields')
+  formula: z.string().max(10000).optional().describe('Formula for formula fields')
 });
 
 const QueryRecordsSchema = z.object({
@@ -169,7 +167,12 @@ const CreateRelationshipSchema = z.object({
   confirm: z.literal(true).describe('Required confirmation for schema-modifying operations'),
   parentTableId: z.string().min(3).max(64).describe('Parent table ID'),
   childTableId: z.string().min(3).max(64).describe('Child table ID'),
-  foreignKeyFieldId: z.number().describe('Foreign key field ID in child table')
+  foreignKeyFieldLabel: z.string().min(1).max(128).optional().describe('Label for the NEW foreign key field created in the child table'),
+  lookupFieldIds: z.array(z.number()).optional().describe('Parent table field IDs to add as lookup fields in the child table'),
+  // zod would otherwise strip this key and silently create an unexpected new field.
+  foreignKeyFieldId: z.never({
+    message: 'foreignKeyFieldId is not supported: QuickBase cannot adopt an existing field as the foreign key and always creates a new one. Use foreignKeyFieldLabel to name the new field.'
+  }).optional()
 });
 
 const CreateAdvancedRelationshipSchema = z.object({
@@ -177,12 +180,12 @@ const CreateAdvancedRelationshipSchema = z.object({
   confirm: z.literal(true).describe('Required confirmation for schema-modifying operations'),
   parentTableId: z.string().describe('Parent table ID'),
   childTableId: z.string().describe('Child table ID'),
-  referenceFieldLabel: z.string().describe('Label for the reference field to create'),
+  referenceFieldLabel: z.string().describe('Label for the new foreign key field created in the child table'),
   lookupFields: z.array(z.object({
     parentFieldId: z.number().describe('Field ID in parent table to lookup'),
     childFieldLabel: z.string().describe('Label for lookup field in child table')
   })).optional().describe('Lookup fields to create automatically'),
-  relationshipType: z.enum(['one-to-many', 'many-to-many']).default('one-to-many').describe('Type of relationship')
+  relationshipType: z.enum(['one-to-many']).default('one-to-many').describe('Only one-to-many is supported; use quickbase_create_junction_table for many-to-many')
 });
 
 const CreateLookupFieldSchema = z.object({
@@ -190,7 +193,7 @@ const CreateLookupFieldSchema = z.object({
   confirm: z.literal(true).describe('Required confirmation for schema-modifying operations'),
   childTableId: z.string().describe('Child table ID where lookup field will be created'),
   parentTableId: z.string().describe('Parent table ID to lookup from'),
-  referenceFieldId: z.number().describe('Reference field ID in child table'),
+  referenceFieldId: z.number().describe('Foreign key field ID in child table'),
   parentFieldId: z.number().describe('Field ID in parent table to lookup'),
   lookupFieldLabel: z.string().describe('Label for the new lookup field')
 });
@@ -208,8 +211,8 @@ const CreateJunctionTableSchema = z.object({
   junctionTableName: z.string().describe('Name for the junction table'),
   table1Id: z.string().describe('First table ID'),
   table2Id: z.string().describe('Second table ID'),
-  table1FieldLabel: z.string().describe('Label for reference to first table'),
-  table2FieldLabel: z.string().describe('Label for reference to second table'),
+  table1FieldLabel: z.string().describe('Label for the foreign key field pointing to the first table'),
+  table2FieldLabel: z.string().describe('Label for the foreign key field pointing to the second table'),
   additionalFields: z.array(z.object({
     label: z.string(),
     fieldType: z.string()
@@ -461,7 +464,7 @@ const rawTools: Tool[] = [
 
   {
     name: 'quickbase_create_field',
-    description: 'Create a new field in a table',
+    description: 'Create a new field in a table. Lookup and reference (foreign key) fields cannot be created here: use quickbase_create_relationship or quickbase_create_advanced_relationship to create a foreign key field, and quickbase_create_lookup_field to add a lookup.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -470,15 +473,13 @@ const rawTools: Tool[] = [
         label: { type: 'string', description: 'Field label/name' },
         fieldType: { 
           type: 'string',
-          enum: ['text', 'text_choice', 'text_multiline', 'richtext', 'numeric', 'currency', 'percent', 'date', 'datetime', 'checkbox', 'email', 'phone', 'url', 'address', 'file', 'lookup', 'formula', 'reference'],
+          enum: ['text', 'text_choice', 'text_multiline', 'richtext', 'numeric', 'currency', 'percent', 'date', 'datetime', 'checkbox', 'email', 'phone', 'url', 'address', 'file', 'formula'],
           description: 'Type of field'
         },
         required: { type: 'boolean', description: 'Whether field is required', default: false },
         unique: { type: 'boolean', description: 'Whether field must be unique', default: false },
         choices: { type: 'array', items: { type: 'string' }, description: 'Choices for choice fields' },
-        formula: { type: 'string', description: 'Formula for formula fields' },
-        lookupTableId: { type: 'string', description: 'Table ID for lookup fields' },
-        lookupFieldId: { type: 'number', description: 'Field ID for lookup fields' }
+        formula: { type: 'string', description: 'Formula for formula fields' }
       },
       required: ['confirm', 'tableId', 'label', 'fieldType']
     }
@@ -646,16 +647,17 @@ const rawTools: Tool[] = [
   // ========== RELATIONSHIP TOOLS ==========
   {
     name: 'quickbase_create_relationship',
-    description: 'Create a parent-child relationship between tables',
+    description: 'Create a parent-child relationship between two tables in the same app. QuickBase creates a NEW foreign key field in the child table (it cannot adopt an existing field); optionally name it and add lookup fields from the parent.',
     inputSchema: {
       type: 'object',
       properties: {
         confirm: { type: 'boolean', description: 'Required confirmation for schema-modifying operations (must be true)' },
         parentTableId: { type: 'string', description: 'Parent table ID' },
         childTableId: { type: 'string', description: 'Child table ID' },
-        foreignKeyFieldId: { type: 'number', description: 'Foreign key field ID in child table' }
+        foreignKeyFieldLabel: { type: 'string', description: 'Label for the new foreign key field created in the child table' },
+        lookupFieldIds: { type: 'array', items: { type: 'number' }, description: 'Parent table field IDs to add as lookup fields in the child table' }
       },
-      required: ['confirm', 'parentTableId', 'childTableId', 'foreignKeyFieldId']
+      required: ['confirm', 'parentTableId', 'childTableId']
     }
   },
 
@@ -700,14 +702,14 @@ const rawTools: Tool[] = [
   // ========== ENHANCED RELATIONSHIP TOOLS ==========
   {
     name: 'quickbase_create_advanced_relationship',
-    description: 'Create a comprehensive table relationship with automatic lookup fields',
+    description: 'Create a one-to-many relationship in one step: a new foreign key field in the child table plus optional lookup fields from the parent, renamed to the labels given. For many-to-many use quickbase_create_junction_table.',
     inputSchema: {
       type: 'object',
       properties: {
         confirm: { type: 'boolean', description: 'Required confirmation for schema-modifying operations (must be true)' },
         parentTableId: { type: 'string', description: 'Parent table ID' },
         childTableId: { type: 'string', description: 'Child table ID' },
-        referenceFieldLabel: { type: 'string', description: 'Label for the reference field to create' },
+        referenceFieldLabel: { type: 'string', description: 'Label for the new foreign key field created in the child table' },
         lookupFields: {
           type: 'array',
           items: {
@@ -722,9 +724,9 @@ const rawTools: Tool[] = [
         },
         relationshipType: { 
           type: 'string', 
-          enum: ['one-to-many', 'many-to-many'], 
+          enum: ['one-to-many'], 
           default: 'one-to-many',
-          description: 'Type of relationship' 
+          description: 'Only one-to-many is supported; use quickbase_create_junction_table for many-to-many' 
         }
       },
       required: ['confirm', 'parentTableId', 'childTableId', 'referenceFieldLabel']
@@ -733,14 +735,14 @@ const rawTools: Tool[] = [
 
   {
     name: 'quickbase_create_lookup_field',
-    description: 'Create a lookup field to pull data from a related table',
+    description: 'Add a lookup field to an EXISTING relationship: pulls a parent field into the child table through an existing foreign key field, then renames the new lookup to the label given. Fails if that lookup already exists.',
     inputSchema: {
       type: 'object',
       properties: {
         confirm: { type: 'boolean', description: 'Required confirmation for schema-modifying operations (must be true)' },
         childTableId: { type: 'string', description: 'Child table ID where lookup field will be created' },
         parentTableId: { type: 'string', description: 'Parent table ID to lookup from' },
-        referenceFieldId: { type: 'number', description: 'Reference field ID in child table' },
+        referenceFieldId: { type: 'number', description: 'Foreign key field ID in child table' },
         parentFieldId: { type: 'number', description: 'Field ID in parent table to lookup' },
         lookupFieldLabel: { type: 'string', description: 'Label for the new lookup field' }
       },
@@ -750,7 +752,7 @@ const rawTools: Tool[] = [
 
   {
     name: 'quickbase_validate_relationship',
-    description: 'Validate the integrity of a table relationship',
+    description: 'Validate a relationship: checks that the field is a foreign key (any field type with the foreign key property) in the child table pointing at the parent table, then counts child records whose key matches no parent record.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -777,7 +779,7 @@ const rawTools: Tool[] = [
 
   {
     name: 'quickbase_create_junction_table',
-    description: 'Create a junction table for many-to-many relationships',
+    description: 'Create a junction table for many-to-many relationships. Validates both parent tables, labels and field types first, then creates the table, two relationships (new required foreign key fields) and any additional fields. Additional field types: the QuickBase types (text, numeric, date, checkbox, user, ...) plus the aliases text_choice, text_multiline, richtext, multiselect; reference, lookup and formula are rejected. If a step fails after the table exists, the table is left in place and the error names it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -785,8 +787,8 @@ const rawTools: Tool[] = [
         junctionTableName: { type: 'string', description: 'Name for the junction table' },
         table1Id: { type: 'string', description: 'First table ID' },
         table2Id: { type: 'string', description: 'Second table ID' },
-        table1FieldLabel: { type: 'string', description: 'Label for reference to first table' },
-        table2FieldLabel: { type: 'string', description: 'Label for reference to second table' },
+        table1FieldLabel: { type: 'string', description: 'Label for the foreign key field pointing to the first table' },
+        table2FieldLabel: { type: 'string', description: 'Label for the foreign key field pointing to the second table' },
         additionalFields: {
           type: 'array',
           items: {
