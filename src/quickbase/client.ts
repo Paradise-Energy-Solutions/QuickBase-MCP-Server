@@ -92,7 +92,12 @@ export class QuickBaseClient {
         const config = error.config as RetryConfig | undefined;
         if (config && axios.isAxiosError(error)) {
           const status = error.response?.status;
-          if (status && [429, 502, 503].includes(status)) {
+          // QuickBase says to send a 429 again. A 502 or 503 can arrive after the
+          // work was done, so only calls that change nothing are sent again then.
+          // A POST counts as a write unless it is listed here.
+          const readOnly = config.method === 'get'
+            || (config.method === 'post' && config.url === '/records/query');
+          if (status === 429 || ((status === 502 || status === 503) && readOnly)) {
             config._retryCount = (config._retryCount ?? 0) + 1;
             if (config._retryCount <= this.config.maxRetries) {
               const delayMs = Math.min(1000 * Math.pow(2, config._retryCount - 1), 30_000);
