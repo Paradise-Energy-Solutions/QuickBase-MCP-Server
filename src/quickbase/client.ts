@@ -7,6 +7,14 @@ import { envFlag } from '../utils/env.js';
 import { formatErrorForLog } from '../utils/errors.js';
 import { withSecretRedaction } from '../utils/secretRedaction.js';
 
+/**
+ * Impersonation starts, per shared relay, whose outcome is not known yet. While there is one,
+ * "nothing is active" does not prove that none is about to be.
+ */
+const unsettledStarts = new WeakMap<RelayTransport, number>();
+const countUnsettledStart = (relay: RelayTransport, by: 1 | -1) =>
+  unsettledStarts.set(relay, (unsettledStarts.get(relay) ?? 0) + by);
+
 export class QuickBaseClient {
   private axios: AxiosInstance;
   private config: QuickBaseConfig;
@@ -1303,7 +1311,13 @@ export class QuickBaseClient {
     const relay = this.requireRelay();
     // The shared relay serves every MCP process: hold its exclusive lock from here
     // until endPipelineImpersonation so no other process runs as this identity.
-    await relay.acquireExclusive?.();
+    countUnsettledStart(relay, 1); // before the first await, so an end that overtakes this start sees it
+    try {
+      await relay.acquireExclusive?.();
+    } catch (err) {
+      countUnsettledStart(relay, -1);
+      throw err;
+    }
     let failure: unknown;
     let mayHaveRun = false; // the start may have reached the browser even though the call failed
     try {
@@ -1314,7 +1328,9 @@ export class QuickBaseClient {
       );
       // Status 0 is a network-level failure: the browser's fetch may have reached QuickBase and lost the answer.
       mayHaveRun = result.status === 0;
-      return this.unwrapRelayResult(result);
+      const started = this.unwrapRelayResult(result);
+      countUnsettledStart(relay, -1);
+      return started;
     } catch (err) {
       failure = err;
       const kind = (err as { kind?: string } | null)?.kind; // RelayError.kind: set by the shared relay's transport
@@ -1326,7 +1342,9 @@ export class QuickBaseClient {
     // run, and keep the lock if the undo fails too (the daemon ends it when the hold expires), because
     // releasing with an impersonation active would let another session run as this identity.
     try {
-      if (mayHaveRun) await this.requestImpersonationEnd();
+      // Strict: here "nothing active" may only mean that the start has not landed yet.
+      if (mayHaveRun) this.unwrapRelayResult(await relay.request('/api/impersonation/end', 'POST', {}));
+      countUnsettledStart(relay, -1);
       await relay.releaseExclusive?.();
     } catch {
       /* keep the lock */
@@ -1340,16 +1358,16 @@ export class QuickBaseClient {
     // request fails the browser may still be impersonating, so the lock stays held and the
     // daemon retries the end when the hold expires; releasing now would let another session
     // run as the impersonated user.
-    const ended = await this.requestImpersonationEnd();
+    const startPending = () => (unsettledStarts.get(relay) ?? 0) > 0;
+    const pendingWhenSent = startPending();
+    const result = await relay.request('/api/impersonation/end', 'POST', {});
+    // "Nothing active" ends the hold only when no start of ours could still take effect.
+    const nothingToEnd = isNoActiveImpersonation(result) && !pendingWhenSent && !startPending();
+    const ended = nothingToEnd
+      ? { message: 'No impersonation was active, so there was nothing to end.' }
+      : this.unwrapRelayResult(result);
     await relay.releaseExclusive?.().catch(() => {});
     return ended;
-  }
-
-  /** Ends the impersonation. Returns when none is left running; throws when that is not known. */
-  private async requestImpersonationEnd(): Promise<unknown> {
-    const result = await this.requireRelay().request('/api/impersonation/end', 'POST', {});
-    if (isNoActiveImpersonation(result)) return { message: 'No impersonation was active, so there was nothing to end.' };
-    return this.unwrapRelayResult(result);
   }
 
   // ── Step config and trigger summary helpers ─────────────────────────────

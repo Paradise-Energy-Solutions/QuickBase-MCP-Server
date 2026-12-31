@@ -248,7 +248,7 @@ describe('explicit impersonation tools (start and end are separate tool calls)',
     expect(rec.events).toEqual([`request ${END}`]);
   });
 
-  it('releases the lock when the undo of a lost start finds nothing active', async () => {
+  it('keeps the lock when the undo of a lost start finds nothing active, since the start may still land', async () => {
     const rec = makeRecorder();
     (rec.transport.request as jest.Mock)
       .mockImplementationOnce(async (path: string) => {
@@ -263,7 +263,43 @@ describe('explicit impersonation tools (start and end are separate tool calls)',
 
     await expect(client.startPipelineImpersonation('123')).rejects.toThrow(/stopped answering/);
 
-    expect(rec.events).toEqual(['acquire', `request ${START}`, `request ${END}`, 'release']);
+    expect(rec.events).toEqual(['acquire', `request ${START}`, `request ${END}`]);
+
+    // Asking again explicitly is no safer: the lost start is still unaccounted for.
+    (rec.transport.request as jest.Mock).mockImplementationOnce(async () => NOTHING_ACTIVE);
+    await expect(client.endPipelineImpersonation()).rejects.toThrow(/HTTP 400/);
+    expect(rec.events).not.toContain('release');
+  });
+
+  it('does not release the lock when an end overtakes a start that is still waiting for it', async () => {
+    let grant: () => void = () => {};
+    const rec = makeRecorder({ acquire: () => new Promise<void>((resolve) => { grant = resolve; }) });
+    const client = makeClient(rec);
+
+    const starting = client.startPipelineImpersonation('123');
+    (rec.transport.request as jest.Mock).mockImplementationOnce(async () => NOTHING_ACTIVE);
+    await expect(client.endPipelineImpersonation()).rejects.toThrow(/HTTP 400/);
+    grant();
+    await starting;
+
+    expect(rec.events).toEqual(['acquire', `request ${START}`]);
+  });
+
+  it.each([
+    ['succeeded', { status: 200, data: { ok: true } }],
+    ['was refused', { status: 403, data: { message: 'no' } }],
+  ])('trusts "nothing active" again once a start %s', async (_outcome, answer) => {
+    const rec = makeRecorder();
+    (rec.transport.request as jest.Mock)
+      .mockImplementationOnce(async () => answer)
+      .mockImplementationOnce(async () => NOTHING_ACTIVE);
+    const client = makeClient(rec);
+    await client.startPipelineImpersonation('123').catch(() => {});
+    rec.events.length = 0;
+
+    await client.endPipelineImpersonation();
+
+    expect(rec.events).toEqual(['release']);
   });
 
   it('a start that fails in transit is undone under the lock, and the lock is released only once that worked', async () => {
