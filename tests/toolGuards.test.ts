@@ -64,6 +64,20 @@ describe('Tool guards - readonly / destructive / confirmation', () => {
     ).not.toThrow();
   });
 
+  it.each([
+    'quickbase_create_relationship',
+    'quickbase_create_advanced_relationship',
+    'quickbase_create_lookup_field',
+    'quickbase_create_junction_table'
+  ])('requires confirm: true for %s', name => {
+    const guard = (args: unknown) => () =>
+      assertToolAllowed({ name, args, readOnly: false, allowDestructive: true });
+
+    expect(guard({})).toThrow(/requires confirmation/i);
+    expect(guard({ confirm: 'true' })).toThrow(/requires confirmation/i);
+    expect(guard({ confirm: true })).not.toThrow();
+  });
+
   it('blocks destructive tools when QB_ALLOW_DESTRUCTIVE is false', () => {
     expect(() =>
       assertToolAllowed({

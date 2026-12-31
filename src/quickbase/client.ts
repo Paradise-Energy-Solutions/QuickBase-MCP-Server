@@ -6,6 +6,13 @@ import { envFlag } from '../utils/env.js';
 import { formatErrorForLog } from '../utils/errors.js';
 import { withSecretRedaction } from '../utils/secretRedaction.js';
 
+/** A 502 or 503 can arrive after QuickBase has done the work, so a write answered with one may have succeeded. */
+const isUnconfirmedStatus = (status: number | undefined): boolean => status === 502 || status === 503;
+
+/** Added to the error of such a write, so the caller does not simply run it again. */
+const MAY_HAVE_RUN_NOTE =
+  ' (QuickBase may already have done the work, so check whether the change was made before trying again)';
+
 export class QuickBaseClient {
   private axios: AxiosInstance;
   private config: QuickBaseConfig;
@@ -97,7 +104,9 @@ export class QuickBaseClient {
           // A POST counts as a write unless it is listed here.
           const readOnly = config.method === 'get'
             || (config.method === 'post' && config.url === '/records/query');
-          if (status === 429 || ((status === 502 || status === 503) && readOnly)) {
+          if (isUnconfirmedStatus(status) && !readOnly) {
+            error.message += MAY_HAVE_RUN_NOTE;
+          } else if (status === 429 || isUnconfirmedStatus(status)) {
             config._retryCount = (config._retryCount ?? 0) + 1;
             if (config._retryCount <= this.config.maxRetries) {
               const delayMs = Math.min(1000 * Math.pow(2, config._retryCount - 1), 30_000);
@@ -421,9 +430,14 @@ export class QuickBaseClient {
     if (labels.some(label => label === '')) {
       throw new Error('Each lookup field needs a non-empty childFieldLabel');
     }
-    const duplicateLabel = labels.find((label, i) => labels.indexOf(label) !== i);
-    if (duplicateLabel !== undefined) {
-      throw new Error(`Duplicate childFieldLabel "${duplicateLabel}" in lookupFields`);
+    const folded = labels.map(label => label.toLowerCase());
+    const repeatedAt = folded.findIndex((label, i) => folded.indexOf(label) !== i);
+    if (repeatedAt !== -1) {
+      throw new Error(`Duplicate childFieldLabel "${labels[repeatedAt]}" in lookupFields (labels are compared ignoring case)`);
+    }
+    const clashAt = folded.indexOf(referenceFieldLabel.trim().toLowerCase());
+    if (clashAt !== -1) {
+      throw new Error(`childFieldLabel "${labels[clashAt]}" repeats referenceFieldLabel (labels are compared ignoring case)`);
     }
     const parentFieldIds = lookups.map(l => l.parentFieldId);
     const duplicate = parentFieldIds.find((id, i) => parentFieldIds.indexOf(id) !== i);
@@ -774,9 +788,13 @@ export class QuickBaseClient {
 
       return { junctionTableId, table1ReferenceFieldId, table2ReferenceFieldId };
     } catch (error) {
+      const status = (error as { response?: { status?: number } } | null)?.response?.status;
+      const whatNext = isUnconfirmedStatus(status)
+        ? 'The table was left in place. The failed step may have succeeded, so check the table before you ' +
+          'finish the setup by hand, or delete it with quickbase_delete_table.'
+        : 'The table was left in place; delete it with quickbase_delete_table or finish the setup by hand.';
       const message =
-        `Junction table ${junctionTableId} was created but ${step} failed: ${formatErrorForLog(error)}. ` +
-        `The table was left in place; delete it with quickbase_delete_table or finish the setup by hand.`;
+        `Junction table ${junctionTableId} was created but ${step} failed: ${formatErrorForLog(error)}. ${whatNext}`;
       console.error(`Error creating junction table: ${message}`);
       throw new Error(message);
     }
@@ -1184,11 +1202,20 @@ export class QuickBaseClient {
     const body = this.buildXmlBody(
       `\n  <usertoken>${this.escapeXml(this.config.userToken)}</usertoken>${inner}`
     );
-    const response = await axios.post(url, body, {
-      headers: { 'Content-Type': 'application/xml' },
-      timeout: this.config.timeout
-    });
-    return response.data;
+    try {
+      const response = await axios.post(url, body, {
+        headers: { 'Content-Type': 'application/xml' },
+        timeout: this.config.timeout
+      });
+      return response.data;
+    } catch (error) {
+      // These calls do not pass through the interceptor, so a write is marked here.
+      const failed = error as { message: string; response?: { status?: number } };
+      if (action !== 'API_Webhooks_GetInfo' && isUnconfirmedStatus(failed.response?.status)) {
+        failed.message += MAY_HAVE_RUN_NOTE;
+      }
+      throw error;
+    }
   }
 
   /**
