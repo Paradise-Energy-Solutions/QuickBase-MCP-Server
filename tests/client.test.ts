@@ -624,6 +624,30 @@ describe('QuickBaseClient', () => {
         expect(result[1].parentTableId).toBe('bux125');
       });
 
+      it('should ask for each page from the number already read', async () => {
+        const page = (...ids: number[]) => ({
+          data: {
+            metadata: { totalRelationships: 5 },
+            relationships: ids.map(id => ({ id }))
+          }
+        });
+        mockAxiosInstance.get
+          .mockResolvedValueOnce(page(1, 2))
+          .mockResolvedValueOnce(page(3, 4))
+          .mockResolvedValueOnce(page(5));
+
+        const result = await client.getRelationships('bux124');
+
+        expect(mockAxiosInstance.get.mock.calls.map((c: any[]) => c[1].params.skip)).toEqual([0, 2, 4]);
+        expect(result).toHaveLength(5);
+      });
+
+      it('should fail on a response without a relationships array', async () => {
+        mockAxiosInstance.get.mockResolvedValue({ data: {} });
+
+        await expect(client.getRelationships('bux124')).rejects.toThrow('no "relationships" array');
+      });
+
       it('should keep paging when the response has no metadata', async () => {
         mockAxiosInstance.get
           .mockResolvedValueOnce({ data: { relationships: [{ id: 6, parentTableId: 'bux123' }] } })
@@ -665,6 +689,29 @@ describe('QuickBaseClient', () => {
         const result = await client.getRelationshipDetails('bux124', false);
 
         expect(result.relationships.map((r: any) => r.foreignKeyFieldId)).toEqual([8, 9]);
+      });
+
+      it('should pass each relationship its own key, lookup and summary fields', async () => {
+        const foreignKeyField = { id: 6, label: 'Related Parent', type: 'numeric' };
+        const lookupFields = [{ id: 11, label: 'Parent Name', type: 'text' }];
+        const summaryFields = [{ id: 12, label: 'Child Count', type: 'numeric' }];
+        mockAxiosInstance.get
+          .mockResolvedValueOnce({
+            data: {
+              metadata: { totalRelationships: 2 },
+              relationships: [
+                { id: 6, parentTableId: 'bux123', foreignKeyField, lookupFields, summaryFields },
+                { id: 9, parentTableId: 'bux125' }
+              ]
+            }
+          })
+          .mockResolvedValueOnce({ data: { name: 'Child' } });
+
+        const result = await client.getRelationshipDetails('bux124');
+
+        expect(result.relationships[0]).toMatchObject({ foreignKeyField, lookupFields, summaryFields });
+        expect(result.relationships[1]).toMatchObject({ lookupFields: [], summaryFields: [] });
+        expect(mockAxiosInstance.get).toHaveBeenCalledTimes(2);
       });
     });
   });

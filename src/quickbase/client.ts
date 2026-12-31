@@ -357,7 +357,11 @@ export class QuickBaseClient {
         params: { skip }
       });
 
-      const page: any[] = response.data?.relationships ?? [];
+      const page: any[] = response.data?.relationships;
+      // An unfamiliar answer must not read as "this table has no relationships".
+      if (!Array.isArray(page)) {
+        throw new Error(`Unexpected response listing relationships for table ${tableId}: no "relationships" array`);
+      }
       // Without paging details, only an empty or repeated page marks the end.
       const fresh = page.filter(r => !seen.has(r.id ?? JSON.stringify(r)));
       fresh.forEach(r => seen.add(r.id ?? JSON.stringify(r)));
@@ -510,19 +514,10 @@ export class QuickBaseClient {
       const relationships = await this.getRelationships(tableId);
       const tableInfo = await this.getTableInfo(tableId);
 
-      // Fetch fields once outside the loop to avoid N+1 API calls.
-      const fields = includeFields ? await this.getTableFields(tableId) : [];
-      const relatedFields = fields.filter(field =>
-        field.fieldType === 'reference' ||
-        field.fieldType === 'lookup' ||
-        (field.properties && field.properties.lookupReference)
-      );
-
       const result = {
         tableId,
         tableName: tableInfo.name,
-        relationships: [] as any[],
-        relatedFields: [] as any[]
+        relationships: [] as any[]
       };
 
       for (const relationship of relationships) {
@@ -536,7 +531,10 @@ export class QuickBaseClient {
         };
 
         if (includeFields) {
-          relationshipDetail.relatedFields = relatedFields;
+          // Lookup fields sit on the child table, summary fields on the parent.
+          relationshipDetail.foreignKeyField = relationship.foreignKeyField;
+          relationshipDetail.lookupFields = relationship.lookupFields ?? [];
+          relationshipDetail.summaryFields = relationship.summaryFields ?? [];
         }
 
         result.relationships.push(relationshipDetail);

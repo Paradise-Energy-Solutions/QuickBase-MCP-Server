@@ -764,12 +764,12 @@ const rawTools: Tool[] = [
 
   {
     name: 'quickbase_get_relationship_details',
-    description: 'Get detailed information about table relationships including lookup fields. Like quickbase_get_relationships, this only covers relationships in which the given table is the CHILD; relationships where it is the parent are not returned.',
+    description: 'Get each relationship of a table with its key field, its lookup fields (on this table) and its summary fields (on the parent table). Like quickbase_get_relationships, this only covers relationships in which the given table is the CHILD; relationships where it is the parent are not returned.',
     inputSchema: {
       type: 'object',
       properties: {
         tableId: { type: 'string', description: 'Table ID of the CHILD table whose relationships should be analyzed' },
-        includeFields: { type: 'boolean', default: true, description: 'Include related field details' }
+        includeFields: { type: 'boolean', default: true, description: 'Include the key, lookup and summary field details' }
       },
       required: ['tableId']
     }
