@@ -406,6 +406,16 @@ describe('QuickBaseClient - Utility and Advanced Methods', () => {
         expect(mockAxiosInstance.post).not.toHaveBeenCalled();
       });
 
+      it('should not count orphans for a key with no recorded parent table', async () => {
+        route({ fields: [fk({ masterTableId: undefined })], childPages: [] });
+
+        const result = await client.validateRelationship('bux123', 'bux124', 10);
+
+        expect(result.isValid).toBe(false);
+        expect(result.issues[0]).toMatch(/unknown.*bux123/);
+        expect(mockAxiosInstance.post).not.toHaveBeenCalled();
+      });
+
       it('should report a foreign key that points at a different parent', async () => {
         route({ fields: [fk({ masterTableId: 'bux999' })], childPages: [] });
 

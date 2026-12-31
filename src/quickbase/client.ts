@@ -476,9 +476,10 @@ export class QuickBaseClient {
       throw new Error(`Field ${referenceFieldId} in child table ${childTableId} is not a foreign key field`);
     }
     const masterTableId = referenceField.properties?.masterTableId;
-    if (masterTableId && masterTableId !== parentTableId) {
+    // QuickBase records no parent on a broken relationship, so that is a mismatch too.
+    if (masterTableId !== parentTableId) {
       throw new Error(
-        `Foreign key field ${referenceFieldId} points at table ${masterTableId}, not ${parentTableId}`
+        `Foreign key field ${referenceFieldId} points at table ${masterTableId ?? 'unknown'}, not ${parentTableId}`
       );
     }
 
@@ -552,8 +553,9 @@ export class QuickBaseClient {
         checkOrphans = false;
       } else {
         const masterTableId = foreignKeyField.properties?.masterTableId;
-        if (masterTableId && masterTableId !== parentTableId) {
-          issues.push(`Field ${foreignKeyFieldId} points at table ${masterTableId}, not parent table ${parentTableId}`);
+        // QuickBase records no parent on a broken relationship, so that is a mismatch too.
+        if (masterTableId !== parentTableId) {
+          issues.push(`Field ${foreignKeyFieldId} points at table ${masterTableId ?? 'unknown'}, not parent table ${parentTableId}`);
           checkOrphans = false;
         }
       }
