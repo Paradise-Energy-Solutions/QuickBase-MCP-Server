@@ -623,6 +623,49 @@ describe('QuickBaseClient', () => {
         expect(result).toHaveLength(2);
         expect(result[1].parentTableId).toBe('bux125');
       });
+
+      it('should keep paging when the response has no metadata', async () => {
+        mockAxiosInstance.get
+          .mockResolvedValueOnce({ data: { relationships: [{ id: 6, parentTableId: 'bux123' }] } })
+          .mockResolvedValueOnce({ data: { relationships: [{ id: 7, parentTableId: 'bux125' }] } })
+          .mockResolvedValueOnce({ data: { relationships: [] } });
+
+        const result = await client.getRelationships('bux124');
+
+        expect(mockAxiosInstance.get).toHaveBeenCalledTimes(3);
+        expect(result.map(r => r.id)).toEqual([6, 7]);
+      });
+
+      it('should stop when a page brings nothing new', async () => {
+        mockAxiosInstance.get.mockResolvedValue({
+          data: { relationships: [{ id: 6, parentTableId: 'bux123' }] }
+        });
+
+        const result = await client.getRelationships('bux124');
+
+        expect(mockAxiosInstance.get).toHaveBeenCalledTimes(2);
+        expect(result).toHaveLength(1);
+      });
+    });
+
+    describe('getRelationshipDetails', () => {
+      it('should read the foreign key id, falling back to the relationship id', async () => {
+        mockAxiosInstance.get
+          .mockResolvedValueOnce({
+            data: {
+              metadata: { numRelationships: 2, skip: 0, totalRelationships: 2 },
+              relationships: [
+                { id: 6, parentTableId: 'bux123', childTableId: 'bux124', foreignKeyField: { id: 8 } },
+                { id: 9, parentTableId: 'bux125', childTableId: 'bux124' }
+              ]
+            }
+          })
+          .mockResolvedValueOnce({ data: { name: 'Child' } });
+
+        const result = await client.getRelationshipDetails('bux124', false);
+
+        expect(result.relationships.map((r: any) => r.foreignKeyFieldId)).toEqual([8, 9]);
+      });
     });
   });
 

@@ -349,6 +349,7 @@ export class QuickBaseClient {
    */
   async getRelationships(tableId: string): Promise<any[]> {
     const relationships: any[] = [];
+    const seen = new Set<unknown>();
     let skip = 0;
 
     for (;;) {
@@ -356,14 +357,17 @@ export class QuickBaseClient {
         params: { skip }
       });
 
-      const page = response.data?.relationships ?? [];
-      relationships.push(...page);
+      const page: any[] = response.data?.relationships ?? [];
+      // Without paging details, only an empty or repeated page marks the end.
+      const fresh = page.filter(r => !seen.has(r.id ?? JSON.stringify(r)));
+      fresh.forEach(r => seen.add(r.id ?? JSON.stringify(r)));
+      relationships.push(...fresh);
 
       const total = response.data?.metadata?.totalRelationships;
-      if (page.length === 0 || typeof total !== 'number' || relationships.length >= total) {
+      if (fresh.length === 0 || (typeof total === 'number' && relationships.length >= total)) {
         break;
       }
-      skip = relationships.length;
+      skip += page.length;
     }
 
     return relationships;
@@ -525,8 +529,9 @@ export class QuickBaseClient {
         const relationshipDetail: any = {
           parentTableId: relationship.parentTableId,
           childTableId: relationship.childTableId,
-          // The API returns the foreign key as an object, not a bare id.
-          foreignKeyFieldId: relationship.foreignKeyField?.id,
+          // The API returns the foreign key as an optional object, not a bare id.
+          // A relationship's own id is that field's id.
+          foreignKeyFieldId: relationship.foreignKeyField?.id ?? relationship.id,
           type: 'one-to-many' // QuickBase primarily supports one-to-many
         };
 
