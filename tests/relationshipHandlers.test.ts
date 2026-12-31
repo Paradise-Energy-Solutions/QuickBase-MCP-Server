@@ -67,6 +67,60 @@ describe('relationship handlers', () => {
     expect(JSON.parse(reply)).toEqual({ referenceFieldId: 10, lookupFieldIds: [11] });
   });
 
+  const validArgs = {
+    quickbase_create_relationship: {
+      appId: 'bux1', confirm: true, parentTableId: 'bparent', childTableId: 'bchild'
+    },
+    quickbase_create_advanced_relationship: {
+      appId: 'bux1', confirm: true, parentTableId: 'bparent', childTableId: 'bchild', referenceFieldLabel: 'Company'
+    },
+    quickbase_create_lookup_field: {
+      appId: 'bux1', confirm: true, childTableId: 'bchild', parentTableId: 'bparent',
+      referenceFieldId: 10, parentFieldId: 4, lookupFieldLabel: 'Company Name'
+    }
+  };
+  const expectRefused = async (tool: string, args: unknown, message: RegExp) => {
+    await expect(handlers[tool](args)).rejects.toThrow(message);
+    Object.values(client).forEach(method => expect(method).not.toHaveBeenCalled());
+  };
+
+  describe.each(Object.entries(validArgs))('%s', (tool, args) => {
+    it.each([
+      ['false', false],
+      ['the string "true"', 'true'],
+      ['missing', undefined]
+    ])('should refuse confirm %s without calling the client', async (_name, confirm) => {
+      await expectRefused(tool, { ...args, confirm }, /confirm/);
+    });
+  });
+
+  it('should refuse foreignKeyFieldId on create without calling the client', async () => {
+    await expectRefused(
+      'quickbase_create_relationship',
+      { ...validArgs.quickbase_create_relationship, foreignKeyFieldId: 6 },
+      /foreignKeyFieldId is not supported/
+    );
+  });
+
+  it('should refuse a validate call with no foreign key field id without calling the client', async () => {
+    await expectRefused(
+      'quickbase_validate_relationship',
+      { appId: 'bux1', parentTableId: 'bparent', childTableId: 'bchild' },
+      /foreignKeyFieldId/
+    );
+  });
+
+  it.each([
+    ['an empty', ''],
+    ['a whitespace-only', '  \t ']
+  ])('should refuse %s lookupFieldLabel without calling the client', async (_name, lookupFieldLabel) => {
+    await expectRefused(
+      'quickbase_create_lookup_field',
+      { ...validArgs.quickbase_create_lookup_field, lookupFieldLabel },
+      /lookupFieldLabel must not be blank/
+    );
+  });
+
   it('should pass child, parent, field ids and label to createLookupField and name the new id', async () => {
     client.createLookupField.mockResolvedValue(12);
 

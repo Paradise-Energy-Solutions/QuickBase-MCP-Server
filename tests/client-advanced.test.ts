@@ -208,6 +208,28 @@ describe('QuickBaseClient - Advanced Methods', () => {
         expect(mockAxiosInstance.post).not.toHaveBeenCalled();
       });
 
+      it('should reject childFieldLabels that differ only in capitals before any write', async () => {
+        route([]);
+
+        await expect(client.createAdvancedRelationship('bux123', 'bux124', 'Ref', [
+          { parentFieldId: 4, childFieldLabel: 'Name' },
+          { parentFieldId: 5, childFieldLabel: 'NAME' }
+        ])).rejects.toThrow(/Duplicate childFieldLabel "NAME".*ignoring case/);
+        expect(mockAxiosInstance.post).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['as written', 'Company'],
+        ['in other capitals and spacing', ' company ']
+      ])('should reject a childFieldLabel equal to referenceFieldLabel %s before any write', async (_name, label) => {
+        route([]);
+
+        await expect(client.createAdvancedRelationship('bux123', 'bux124', 'Company', [
+          { parentFieldId: 4, childFieldLabel: label }
+        ])).rejects.toThrow(/repeats referenceFieldLabel/);
+        expect(mockAxiosInstance.post).not.toHaveBeenCalled();
+      });
+
       it('should rename the lookup that goes through its own foreign key, not one through another', async () => {
         // A lookup of the same parent field through a different foreign key (99) is listed first.
         route([lookupField(20, 99, 4), fkField(10), lookupField(11, 10, 4)]);

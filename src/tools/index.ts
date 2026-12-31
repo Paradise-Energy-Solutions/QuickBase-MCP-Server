@@ -195,7 +195,9 @@ const CreateLookupFieldSchema = z.object({
   parentTableId: z.string().describe('Parent table ID to lookup from'),
   referenceFieldId: z.number().describe('Foreign key field ID in child table'),
   parentFieldId: z.number().describe('Field ID in parent table to lookup'),
-  lookupFieldLabel: z.string().describe('Label for the new lookup field')
+  lookupFieldLabel: z.string()
+    .refine(label => label.trim() !== '', 'lookupFieldLabel must not be blank')
+    .describe('Label for the new lookup field')
 });
 
 const ValidateRelationshipSchema = z.object({
