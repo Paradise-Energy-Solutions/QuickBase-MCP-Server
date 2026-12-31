@@ -2,6 +2,7 @@ import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { QuickBaseConfig, QuickBaseField, QuickBaseTable, QuickBaseRecord, QueryOptions, PipelinesPage } from '../types/quickbase.js';
 import type { RelayTransport } from '../relay/types.js';
+import { isNoActiveImpersonation } from '../relay/impersonation.js';
 import { envFlag } from '../utils/env.js';
 import { formatErrorForLog } from '../utils/errors.js';
 import { withSecretRedaction } from '../utils/secretRedaction.js';
@@ -1325,7 +1326,7 @@ export class QuickBaseClient {
     // run, and keep the lock if the undo fails too (the daemon ends it when the hold expires), because
     // releasing with an impersonation active would let another session run as this identity.
     try {
-      if (mayHaveRun) this.unwrapRelayResult(await relay.request('/api/impersonation/end', 'POST', {}));
+      if (mayHaveRun) await this.requestImpersonationEnd();
       await relay.releaseExclusive?.();
     } catch {
       /* keep the lock */
@@ -1339,10 +1340,16 @@ export class QuickBaseClient {
     // request fails the browser may still be impersonating, so the lock stays held and the
     // daemon retries the end when the hold expires; releasing now would let another session
     // run as the impersonated user.
-    const result = await relay.request('/api/impersonation/end', 'POST', {});
-    const unwrapped = this.unwrapRelayResult(result);
+    const ended = await this.requestImpersonationEnd();
     await relay.releaseExclusive?.().catch(() => {});
-    return unwrapped;
+    return ended;
+  }
+
+  /** Ends the impersonation. Returns when none is left running; throws when that is not known. */
+  private async requestImpersonationEnd(): Promise<unknown> {
+    const result = await this.requireRelay().request('/api/impersonation/end', 'POST', {});
+    if (isNoActiveImpersonation(result)) return { message: 'No impersonation was active, so there was nothing to end.' };
+    return this.unwrapRelayResult(result);
   }
 
   // ── Step config and trigger summary helpers ─────────────────────────────

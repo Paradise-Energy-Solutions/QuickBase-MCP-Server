@@ -23,6 +23,12 @@ const mockConfig: QuickBaseConfig = {
 const START = '/api/impersonation/realm/start';
 const END = '/api/impersonation/end';
 
+/** What QuickBase answers (live, 2026-12-31) when asked to end an impersonation that is not running. */
+const NOTHING_ACTIVE = {
+  status: 400,
+  data: { message: 'Failed to end impersonation. No active impersonation in progress.' },
+};
+
 /** An error shaped like the relay's RelayError (a `kind` on an Error). */
 const relayFailure = (kind: string, message: string) => Object.assign(new Error(message), { kind });
 
@@ -212,6 +218,52 @@ describe('explicit impersonation tools (start and end are separate tool calls)',
     await expect(client.endPipelineImpersonation()).rejects.toThrow(/HTTP 500/);
 
     expect(rec.events).toEqual([`request ${END}`]);
+  });
+
+  it('endPipelineImpersonation treats "nothing active" as already ended and releases the lock', async () => {
+    const rec = makeRecorder();
+    (rec.transport.request as jest.Mock).mockImplementationOnce(async (path: string) => {
+      rec.events.push(`request ${path}`);
+      return NOTHING_ACTIVE;
+    });
+    const client = makeClient(rec);
+
+    await expect(client.endPipelineImpersonation()).resolves.toEqual({
+      message: 'No impersonation was active, so there was nothing to end.',
+    });
+
+    expect(rec.events).toEqual([`request ${END}`, 'release']);
+  });
+
+  it('endPipelineImpersonation still fails, and keeps the lock, on any other HTTP 400', async () => {
+    const rec = makeRecorder();
+    (rec.transport.request as jest.Mock).mockImplementationOnce(async (path: string) => {
+      rec.events.push(`request ${path}`);
+      return { status: 400, data: { message: 'Failed to end impersonation. Try again.' } };
+    });
+    const client = makeClient(rec);
+
+    await expect(client.endPipelineImpersonation()).rejects.toThrow(/HTTP 400/);
+
+    expect(rec.events).toEqual([`request ${END}`]);
+  });
+
+  it('releases the lock when the undo of a lost start finds nothing active', async () => {
+    const rec = makeRecorder();
+    (rec.transport.request as jest.Mock)
+      .mockImplementationOnce(async (path: string) => {
+        rec.events.push(`request ${path}`);
+        throw relayFailure('unavailable', 'daemon stopped answering');
+      })
+      .mockImplementationOnce(async (path: string) => {
+        rec.events.push(`request ${path}`);
+        return NOTHING_ACTIVE;
+      });
+    const client = makeClient(rec);
+
+    await expect(client.startPipelineImpersonation('123')).rejects.toThrow(/stopped answering/);
+
+    expect(rec.events).toEqual(['acquire', `request ${START}`, `request ${END}`, 'release']);
   });
 
   it('a start that fails in transit is undone under the lock, and the lock is released only once that worked', async () => {

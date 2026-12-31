@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - A relay request that timed out while still queued could later run in the browser anyway; it is now withdrawn.
+- Ending an impersonation when none was running failed, because QuickBase answers HTTP 400. The shared lock then stayed held and other sessions' Pipeline calls waited for it to expire. That answer now counts as already ended.
 - A dropped bookmarklet connection (closed or reloaded tab) no longer swallows the next request.
 - `quickbase_get_relationships` and `quickbase_get_relationship_details` failed because they called a path QuickBase does not offer for reading. They now read the list path, follow every page, and report each foreign key field ID. The details tool now returns each relationship's own key, lookup and summary fields in place of `relatedFields`, which was always empty. Both list only the relationships in which the given table is the child.
 

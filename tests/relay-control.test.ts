@@ -384,6 +384,22 @@ describe('impersonation lock over HTTP', () => {
     ]);
     expect(d.logs.join('\n')).toMatch(/expired/i);
   });
+
+  it('serves the next client when the expiry cleanup finds no impersonation active', async () => {
+    const d = await daemon({ lockTtlMs: 200, lockWaitMs: 5000 });
+    const b = await bookmarklet(d, (req) =>
+      req.path === '/api/impersonation/end'
+        ? { status: 400, data: { message: 'Failed to end impersonation. No active impersonation in progress.' } }
+        : { status: 200, data: { ok: true } }
+    );
+    await d.lockAcquire('owner-a'); // then goes silent
+
+    const res = await d.rpc('owner-b', '/api/b-request');
+
+    expect(res.body).toMatchObject({ ok: true });
+    expect(b.seen.map((r) => r.path)).toEqual(['/api/impersonation/end', '/api/b-request']);
+    expect(d.logs.join('\n')).not.toMatch(/could not end/i);
+  });
 });
 
 describe('POST /relay/stop', () => {
