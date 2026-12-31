@@ -335,9 +335,46 @@ export class QuickBaseClient {
     });
   }
 
+  /**
+   * List the relationships in which `tableId` is the CHILD table.
+   *
+   * The QuickBase endpoint is child-scoped: it returns the relationships that
+   * hang off this table's foreign keys — the tables this one points AT. It does
+   * NOT return relationships where this table is the parent, so it cannot
+   * answer "which tables reference this one?".
+   *
+   * Note the path is plural (`/relationships`) for this list operation, while
+   * create/update/delete use the singular `/relationship`. Results are paged
+   * via `skip`; this walks every page so callers receive the complete set.
+   */
   async getRelationships(tableId: string): Promise<any[]> {
-    const response = await this.axios.get(`/tables/${tableId}/relationship`);
-    return response.data;
+    const relationships: any[] = [];
+    const seen = new Set<unknown>();
+    let skip = 0;
+
+    for (;;) {
+      const response = await this.axios.get(`/tables/${tableId}/relationships`, {
+        params: { skip }
+      });
+
+      const page: any[] = response.data?.relationships;
+      // An unfamiliar answer must not read as "this table has no relationships".
+      if (!Array.isArray(page)) {
+        throw new Error(`Unexpected response listing relationships for table ${tableId}: no "relationships" array`);
+      }
+      // Without paging details, only an empty or repeated page marks the end.
+      const fresh = page.filter(r => !seen.has(r.id ?? JSON.stringify(r)));
+      fresh.forEach(r => seen.add(r.id ?? JSON.stringify(r)));
+      relationships.push(...fresh);
+
+      const total = response.data?.metadata?.totalRelationships;
+      if (fresh.length === 0 || (typeof total === 'number' && relationships.length >= total)) {
+        break;
+      }
+      skip += page.length;
+    }
+
+    return relationships;
   }
 
   // ========== ENHANCED RELATIONSHIP METHODS ==========
@@ -477,31 +514,27 @@ export class QuickBaseClient {
       const relationships = await this.getRelationships(tableId);
       const tableInfo = await this.getTableInfo(tableId);
 
-      // Fetch fields once outside the loop to avoid N+1 API calls.
-      const fields = includeFields ? await this.getTableFields(tableId) : [];
-      const relatedFields = fields.filter(field =>
-        field.fieldType === 'reference' ||
-        field.fieldType === 'lookup' ||
-        (field.properties && field.properties.lookupReference)
-      );
-
       const result = {
         tableId,
         tableName: tableInfo.name,
-        relationships: [] as any[],
-        relatedFields: [] as any[]
+        relationships: [] as any[]
       };
 
       for (const relationship of relationships) {
         const relationshipDetail: any = {
           parentTableId: relationship.parentTableId,
           childTableId: relationship.childTableId,
-          foreignKeyFieldId: relationship.foreignKeyFieldId,
+          // The API returns the foreign key as an optional object, not a bare id.
+          // A relationship's own id is that field's id.
+          foreignKeyFieldId: relationship.foreignKeyField?.id ?? relationship.id,
           type: 'one-to-many' // QuickBase primarily supports one-to-many
         };
 
         if (includeFields) {
-          relationshipDetail.relatedFields = relatedFields;
+          // Lookup fields sit on the child table, summary fields on the parent.
+          relationshipDetail.foreignKeyField = relationship.foreignKeyField;
+          relationshipDetail.lookupFields = relationship.lookupFields ?? [];
+          relationshipDetail.summaryFields = relationship.summaryFields ?? [];
         }
 
         result.relationships.push(relationshipDetail);
